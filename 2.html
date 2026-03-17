@@ -1,0 +1,2433 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Дієтичний Сканер Продуктів</title>
+  <!-- Tailwind CSS CDN for styling -->
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;700&display=swap" rel="stylesheet">
+  <!-- Font Awesome for icons -->
+  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
+  <!-- Firebase SDKs -->
+  <script type="module">
+    // Import necessary Firebase modules
+    import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+    import { getAuth, signInAnonymously, signInWithCustomToken, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+    import { getFirestore, doc, getDoc, setDoc, addDoc, onSnapshot, collection, query, orderBy, limit, serverTimestamp, deleteDoc } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+
+    // Global variables for Firebase instances and user state
+    window.firebaseApp = null;
+    window.db = null;
+    window.auth = null;
+    window.userId = null;
+    window.isAuthReady = false; // Flag to indicate if Firebase Auth is initialized and user ID is determined
+
+    // Retrieve Firebase configuration and app ID from the Canvas environment
+    const appId = typeof __app_id !== 'undefined' ? __app_id : 'default-app-id';
+    const firebaseConfig = typeof __firebase_config !== 'undefined' ? JSON.parse(__firebase_config) : {};
+    const initialAuthToken = typeof __initial_auth_token !== 'undefined' ? __initial_auth_token : null;
+
+    // Initialize Firebase only if configuration is provided
+    if (Object.keys(firebaseConfig).length > 0) {
+        window.firebaseApp = initializeApp(firebaseConfig);
+        window.db = getFirestore(window.firebaseApp);
+        window.auth = getAuth(window.firebaseApp);
+
+        // Listen for authentication state changes
+        onAuthStateChanged(window.auth, async (user) => {
+            if (user) {
+                window.userId = user.uid;
+                console.log("Firebase Auth Ready. User ID:", window.userId);
+            } else {
+                // Attempt anonymous authentication if no user is signed in
+                // Prioritize custom token if available, otherwise sign in anonymously
+                if (initialAuthToken) {
+                    try {
+                        await signInWithCustomToken(window.auth, initialAuthToken);
+                        window.userId = window.auth.currentUser.uid;
+                        console.log("Firebase Auth Ready. User signed in with custom token. User ID:", window.userId);
+                    } catch (error) {
+                        console.error("Authentication error with custom token:", error);
+                        // Fallback to anonymous if custom token fails
+                        try {
+                            await signInAnonymously(window.auth);
+                            window.userId = window.auth.currentUser.uid;
+                            console.log("Firebase Auth Ready. User signed in anonymously (fallback). User ID:", window.userId);
+                        } catch (anonError) {
+                            console.error("Anonymous authentication error (fallback):", anonError);
+                        }
+                    }
+                } else {
+                    try {
+                        await signInAnonymously(window.auth);
+                        window.userId = window.auth.currentUser.uid;
+                        console.log("Firebase Auth Ready. User signed in anonymously. User ID:", window.userId);
+                    } catch (error) {
+                        console.error("Anonymous authentication error:", error);
+                    }
+                }
+            }
+            window.isAuthReady = true; // Mark authentication as ready
+            // Dispatch a custom event to signal that Firebase Auth is ready
+            document.dispatchEvent(new CustomEvent('firebaseAuthReady'));
+        });
+    } else {
+        console.warn("Firebase config not provided. The application will work without cloud storage.");
+        window.isAuthReady = true; // Consider authentication ready even without Firebase for local storage fallback
+        document.dispatchEvent(new CustomEvent('firebaseAuthReady'));
+    }
+
+    // Make Firebase functions globally accessible for use in the main script
+    window.firebase = {
+        db: window.db,
+        auth: window.auth,
+        doc: doc,
+        getDoc: getDoc,
+        setDoc: setDoc,
+        addDoc: addDoc,
+        onSnapshot: onSnapshot,
+        collection: collection,
+        query: query,
+        orderBy: orderBy,
+        limit: limit,
+        serverTimestamp: serverTimestamp, // Make serverTimestamp available
+        deleteDoc: deleteDoc // Make deleteDoc available
+    };
+  </script>
+  <style>
+    body {
+        font-family: 'Inter', sans-serif;
+        background-color: #f0f2f5;
+        display: flex;
+        justify-content: center;
+        align-items: flex-start;
+        min-height: 100vh;
+        padding: 20px;
+        position: relative; /* For navigation bar */
+        padding-bottom: 80px; /* Offset for navigation bar */
+    }
+    .container {
+        background-color: #ffffff;
+        border-radius: 16px;
+        box-shadow: 0 10px 25px rgba(0, 0, 0, 0.1);
+        padding: 30px;
+        max-width: 800px;
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        gap: 30px;
+    }
+    .section-title {
+        font-size: 1.75rem; /* 28px */
+        font-weight: 700;
+        color: #333;
+        margin-bottom: 20px;
+        border-bottom: 2px solid #e2e8f0;
+        padding-bottom: 10px;
+        display: flex;
+        align-items: center;
+        gap: 10px;
+    }
+    .input-field {
+        padding: 12px 16px;
+        border: 1px solid #cbd5e0;
+        border-radius: 8px;
+        width: 100%;
+        font-size: 1rem;
+        transition: border-color 0.2s, box-shadow 0.2s;
+    }
+    .input-field:focus {
+        outline: none;
+        border-color: #6366f1; /* Indigo-500 */
+        box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.2);
+    }
+    .primary-button {
+        background-color: #6366f1; /* Indigo-500 */
+        color: white;
+        padding: 12px 24px;
+        border-radius: 8px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background-color 0.2s, transform 0.1s, box-shadow 0.2s;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        gap: 8px;
+        box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+    }
+    .primary-button:hover {
+        background-color: #4f46e5; /* Indigo-600 */
+        transform: translateY(-1px);
+        box-shadow: 0 6px 8px rgba(0, 0, 0, 0.15);
+    }
+    .primary-button:active {
+        background-color: #4338ca; /* Indigo-700 */
+        transform: translateY(0);
+        box-shadow: 0 2px 4px rgba(0, 0, 0, 0.1);
+    }
+    .secondary-button {
+        background-color: #e0e7ff; /* Indigo-100 */
+        color: #4f46e5; /* Indigo-600 */
+        padding: 10px 20px;
+        border-radius: 8px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background-color 0.2s, transform 0.1s;
+    }
+    .secondary-button:hover {
+        background-color: #c7d2fe; /* Indigo-200 */
+        transform: translateY(-1px);
+    }
+    .status-allowed {
+        background-color: #dcfce7; /* Green-100 */
+        color: #16a34a; /* Green-600 */
+        padding: 10px 20px;
+        border-radius: 12px;
+        font-weight: 700;
+        font-size: 1.25rem;
+        text-align: center;
+        margin-top: 20px;
+        box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+    }
+    .status-forbidden {
+        background-color: #fee2e2; /* Red-100 */
+        color: #dc2626; /* Red-600 */
+        padding: 10px 20px;
+        border-radius: 12px;
+        font-weight: 700;
+        font-size: 1.25rem;
+        text-align: center;
+        margin-top: 20px;
+        box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+    }
+    .status-caution { /* New style for caution status */
+        background-color: #fffbeb; /* Yellow-100 */
+        color: #d97706; /* Yellow-700 */
+        padding: 10px 20px;
+        border-radius: 12px;
+        font-weight: 700;
+        font-size: 1.25rem;
+        text-align: center;
+        margin-top: 20px;
+        box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
+    }
+    .loading-spinner {
+        border: 4px solid rgba(0, 0, 0, 0.1);
+        border-left-color: #6366f1;
+        border-radius: 50%;
+        width: 24px;
+        height: 24px;
+        animation: spin 1s linear infinite;
+        display: none; /* Hidden by default */
+    }
+    @keyframes spin {
+        0% { transform: rotate(0deg); }
+        100% { transform: rotate(360deg); }
+    }
+    .highlight-forbidden {
+        background-color: #fecaca; /* Red-200 */
+        padding: 2px 4px;
+        border-radius: 4px;
+        font-weight: 600;
+    }
+    .highlight-caution { /* New style for caution ingredients */
+        background-color: #fef08a; /* Yellow-200 */
+        padding: 2px 4px;
+        border-radius: 4px;
+        font-weight: 600;
+    }
+    .product-image {
+        width: 150px;
+        height: 150px;
+        object-fit: cover;
+        border-radius: 12px;
+        box-shadow: 0 4px 10px rgba(0, 0, 0, 0.1);
+    }
+    .history-item {
+        background-color: #ffffff;
+        padding: 15px;
+        border-radius: 12px;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
+        margin-bottom: 15px;
+        border: 1px solid #e2e8f0;
+        transition: transform 0.2s;
+    }
+    .history-item:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+    }
+    .history-item-status-allowed {
+        color: #16a34a; /* Green-600 */
+    }
+    .history-item-status-forbidden {
+        color: #dc2626; /* Red-600 */
+    }
+    .history-item-status-caution { /* New style for history caution status */
+        color: #d97706; /* Yellow-700 */
+    }
+    .chat-message {
+        padding: 10px 15px;
+        border-radius: 12px;
+        margin-bottom: 10px;
+        max-width: 90%;
+    }
+    .user-message {
+        background-color: #e0e7ff; /* Indigo-100 */
+        align-self: flex-end;
+        margin-left: auto;
+    }
+    .ai-message {
+        background-color: #f0f4f8; /* Gray-100 */
+        align-self: flex-start;
+        margin-right: auto;
+    }
+    .stats-grid {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+        gap: 15px;
+        text-align: center;
+    }
+    .stat-item {
+        background-color: #eef2ff; /* Indigo-50 */
+        padding: 20px;
+        border-radius: 12px;
+        box-shadow: 0 4px 10px rgba(0, 0, 0, 0.05);
+        border: 1px solid #c7d2fe; /* Indigo-200 */
+    }
+    .stat-value {
+        font-size: 2.25rem; /* 36px */
+        font-weight: 700;
+        color: #4f46e5; /* Indigo-600 */
+        margin-bottom: 5px;
+    }
+    .stat-label {
+        font-size: 0.9rem;
+        color: #6b7280; /* Gray-500 */
+    }
+
+    /* Navigation Bar Styles */
+    .bottom-nav {
+        position: fixed;
+        bottom: 0;
+        left: 0;
+        width: 100%;
+        background-color: #ffffff;
+        box-shadow: 0 -5px 15px rgba(0, 0, 0, 0.05);
+        display: flex;
+        justify-content: space-around;
+        padding: 10px 0;
+        border-top-left-radius: 16px;
+        border-top-right-radius: 16px;
+        z-index: 1000;
+    }
+    .nav-item {
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        color: #6b7280; /* Gray-500 */
+        text-decoration: none;
+        font-size: 0.8rem;
+        font-weight: 600;
+        padding: 5px;
+        border-radius: 8px;
+        transition: color 0.2s, background-color 0.2s;
+        flex: 1; /* Make items take equal width */
+    }
+    .nav-item:hover {
+        color: #4f46e5; /* Indigo-600 */
+        background-color: #eef2ff; /* Indigo-50 */
+    }
+    .nav-item.active {
+        color: #6366f1; /* Indigo-500 */
+        background-color: #e0e7ff; /* Indigo-100 */
+    }
+    .nav-item i {
+        font-size: 1.2rem;
+        margin-bottom: 4px;
+    }
+
+    /* Section visibility control */
+    .section {
+        display: none;
+    }
+    .section.active {
+        display: flex;
+        flex-direction: column;
+    }
+
+    /* Custom Product Item Styling */
+    .custom-product-item {
+        background-color: #ffffff;
+        padding: 15px;
+        border-radius: 12px;
+        box-shadow: 0 2px 8px rgba(0, 0, 0, 0.05);
+        margin-bottom: 15px;
+        border: 1px solid #e2e8f0;
+        display: flex;
+        justify-content: space-between;
+        align-items: center;
+        transition: transform 0.2s;
+    }
+    .custom-product-item:hover {
+        transform: translateY(-2px);
+        box-shadow: 0 4px 12px rgba(0, 0, 0, 0.1);
+    }
+    .custom-product-item-name {
+        font-weight: 600;
+        color: #333;
+        flex-grow: 1;
+    }
+    .custom-product-item-delete-btn {
+        background-color: #ef4444; /* Red-500 */
+        color: white;
+        padding: 8px 12px;
+        border-radius: 8px;
+        font-weight: 600;
+        cursor: pointer;
+        transition: background-color 0.2s, transform 0.1s;
+    }
+    .custom-product-item-delete-btn:hover {
+        background-color: #dc2626; /* Red-600 */
+        transform: translateY(-1px);
+    }
+  </style>
+</head>
+<body>
+<div class="container">
+  <h1 class="text-4xl font-bold text-center text-gray-800 mb-6">Дієтичний Сканер Продуктів</h1>
+
+  <!-- User Profile Section -->
+  <div id="profileSection" class="p-6 bg-gray-50 rounded-xl shadow-inner section active">
+    <h2 class="section-title"><i class="fas fa-user-circle text-indigo-600"></i> Ваш Профіль та Дієтичні Обмеження</h2>
+    <div class="mb-4">
+      <label for="userName" class="block text-gray-700 text-sm font-bold mb-2">Ваше ім'я (для персоналізації):</label>
+      <input type="text" id="userName" class="input-field" placeholder="Введіть ваше ім'я">
+    </div>
+    <div class="mb-2">
+      <label for="userIdDisplay" class="block text-gray-700 text-sm font-bold mb-2">Ваш ID користувача:</label>
+      <input type="text" id="userIdDisplay" class="input-field bg-gray-200 cursor-not-allowed" readonly>
+    </div>
+    <div class="mb-6">
+      <label class="block text-gray-700 text-sm font-bold mb-2">Оберіть дієтичні обмеження:</label>
+      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <label class="inline-flex items-center">
+          <input type="checkbox" id="restrictionGluten" value="глютен" class="form-checkbox h-5 w-5 text-indigo-600 rounded-md">
+          <span class="ml-2 text-gray-700">Без глютену</span>
+        </label>
+        <label class="inline-flex items-center">
+          <input type="checkbox" id="restrictionLactose" value="лактоза" class="form-checkbox h-5 w-5 text-indigo-600 rounded-md">
+          <span class="ml-2 text-gray-700">Без лактози</span>
+        </label>
+        <label class="inline-flex items-center">
+          <input type="checkbox" id="restrictionSugar" value="цукор" class="form-checkbox h-5 w-5 text-indigo-600 rounded-md">
+          <span class="ml-2 text-gray-700">Без цукру</span>
+        </label>
+        <label class="inline-flex items-center">
+          <input type="checkbox" id="restrictionVegan" value="м'ясо, молочні продукти, яйця, мед" class="form-checkbox h-5 w-5 text-indigo-600 rounded-md">
+          <span class="ml-2 text-gray-700">Веган</span>
+        </label>
+        <label class="inline-flex items-center">
+          <input type="checkbox" id="restrictionNuts" value="горіхи" class="form-checkbox h-5 w-5 text-indigo-600 rounded-md">
+          <span class="ml-2 text-gray-700">Без горіхів</span>
+        </label>
+        <label class="inline-flex items-center">
+          <input type="checkbox" id="restrictionSodium" value="натрій" class="form-checkbox h-5 w-5 text-indigo-600 rounded-md">
+          <span class="ml-2 text-gray-700">Низький вміст натрію</span>
+        </label>
+        <label class="inline-flex items-center">
+          <input type="checkbox" id="restrictionDiabetes" value="високий ГІ" class="form-checkbox h-5 w-5 text-indigo-600 rounded-md">
+          <span class="ml-2 text-gray-700">Діабет (низький ГІ/ГН)</span>
+        </label>
+      </div>
+    </div>
+    <button id="saveProfileBtn" class="primary-button w-full">
+      <i class="fas fa-save"></i> Зберегти Профіль
+    </button>
+    <p id="profileStatus" class="text-center text-sm mt-3 text-gray-600"></p>
+  </div>
+
+  <!-- Product Scanner Section -->
+  <div id="scannerSection" class="p-6 bg-gray-50 rounded-xl shadow-inner section">
+    <h2 class="section-title"><i class="fas fa-barcode text-indigo-600"></i> Сканер Продуктів</h2>
+    <div class="mb-4">
+      <label for="productInput" class="block text-gray-700 text-sm font-bold mb-2">Введіть назву продукту або імітований штрих-код:</label>
+      <input type="text" id="productInput" class="input-field" placeholder="Наприклад: 'Молоко', 'Хліб', 'Шоколад', '482000000001'">
+    </div>
+    <button id="scanProductBtn" class="primary-button w-full">
+      <span id="scanButtonText"><i class="fas fa-search"></i> Сканувати Продукт</span>
+      <div id="loadingSpinner" class="loading-spinner"></div>
+    </button>
+    <!-- Scan Results Section (moved here for convenience) -->
+    <div id="resultsSection" class="p-6 bg-white rounded-xl shadow-lg border border-gray-200 mt-6 hidden">
+      <h2 class="section-title"><i class="fas fa-clipboard-check text-indigo-600"></i> Результати Сканування</h2>
+      <div class="flex flex-col md:flex-row items-center md:items-start gap-6">
+        <img id="productImage" src="https://placehold.co/150x150/e0e7ff/6366f1?text=Продукт" alt="Product Image" class="product-image">
+        <div class="flex-grow">
+          <h3 id="productName" class="text-2xl font-bold text-gray-800 mb-2"></h3>
+          <div id="productStatus" class="status-allowed"></div>
+          <p id="llmExplanation" class="text-gray-700 mt-4 leading-relaxed"></p>
+        </div>
+      </div>
+
+      <div class="mt-6 border-t pt-6 border-gray-200">
+        <h4 class="text-xl font-semibold text-gray-800 mb-3">Інгредієнти:</h4>
+        <p id="productIngredients" class="text-gray-600 leading-relaxed"></p>
+      </div>
+
+      <div class="mt-6 border-t pt-6 border-gray-200">
+        <h4 class="text-xl font-semibold text-gray-800 mb-3">Харчова Цінність (на 100г):</h4>
+        <ul id="productNutrition" class="list-disc list-inside text-gray-600">
+          <li>Калорії: <span id="nutritionCalories"></span> ккал</li>
+          <li>Білки: <span id="nutritionProteins"></span> г</li>
+          <li>Жири: <span id="nutritionFats"></span> г</li>
+          <li>Вуглеводи: <span id="nutritionCarbs"></span> г</li>
+          <li>Клітковина: <span id="nutritionFiber"></span> г</li>
+          <li>Холестерин: <span id="nutritionCholesterol"></span> мг</li>
+          <li>Вітамін A: <span id="nutritionVitA"></span> мкг</li>
+          <li>Вітамін C: <span id="nutritionVitC"></span> мг</li>
+          <li>Вітамін D: <span id="nutritionVitD"></span> мкг</li>
+          <li>Вітамін B12: <span id="nutritionVitB12"></span> мкг</li>
+          <li>Кальцій: <span id="nutritionCalcium"></span> мг</li>
+          <li>Залізо: <span id="nutritionIron"></span> мг</li>
+          <li>Калій: <span id="nutritionPotassium"></span></span> мг</li>
+        </ul>
+      </div>
+      <div class="mt-6 border-t pt-6 border-gray-200">
+        <h4 class="text-xl font-semibold text-gray-800 mb-3">Глікемічний індекс (ГІ) та навантаження (ГН):</h4>
+        <ul class="list-disc list-inside text-gray-600">
+          <li>ГІ: <span id="nutritionGI"></span></li>
+          <li>ГН (на 100г): <span id="nutritionGL"></span></li>
+        </ul>
+      </div>
+
+      <!-- Nutritional Impact Summary from LLM -->
+      <div id="nutritionalImpactSection" class="mt-6 border-t pt-6 border-gray-200 hidden">
+        <h4 class="text-xl font-semibold text-gray-800 mb-3">Аналіз Харчової Цінності від ШІ ✨:</h4>
+        <div id="nutritionalImpactOutput" class="mt-4 p-4 bg-blue-50 rounded-lg text-gray-700 leading-relaxed">
+          <div class="flex items-center justify-center">
+            <div class="loading-spinner mr-2"></div>
+            <span class="text-gray-600">Аналізуємо харчову цінність...</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Alternative Suggestions Section -->
+      <div id="alternativesSection" class="mt-6 border-t pt-6 border-gray-200 hidden">
+        <h4 class="text-xl font-semibold text-gray-800 mb-3">Знайти альтернативи ✨:</h4>
+        <button id="findAlternativesBtn" class="primary-button">
+          <span id="alternativesButtonText"><i class="fas fa-exchange-alt"></i> Знайти альтернативи</span>
+          <div id="alternativesSpinner" class="loading-spinner"></div>
+        </button>
+        <div id="alternativeSuggestions" class="mt-4 text-gray-700 leading-relaxed"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Scan History Section -->
+  <div id="historySection" class="p-6 bg-gray-50 rounded-xl shadow-inner section">
+    <h2 class="section-title"><i class="fas fa-history text-indigo-600"></i> Історія Сканувань</h2>
+    <div id="scanHistoryOutput" class="text-gray-700">
+      <p class="text-center text-gray-500">Історія сканувань буде відображатися тут.</p>
+    </div>
+  </div>
+
+  <!-- Statistics Section -->
+  <div id="statisticsSection" class="p-6 bg-gray-50 rounded-xl shadow-inner section">
+    <h2 class="section-title"><i class="fas fa-chart-bar text-indigo-600"></i> Статистика Сканувань</h2>
+    <div class="stats-grid">
+      <div class="stat-item">
+        <div id="totalScans" class="stat-value">0</div>
+        <div class="stat-label">Всього сканувань</div>
+      </div>
+      <div class="stat-item">
+        <div id="allowedScans" class="stat-value text-green-600">0</div>
+        <div class="stat-label">Дозволено продуктів</div>
+      </div>
+      <div class="stat-item">
+        <div id="forbiddenScans" class="stat-value text-red-600">0</div>
+        <div class="stat-label">Заборонено продуктів</div>
+      </div>
+      <div class="stat-item">
+        <div id="cautionScans" class="stat-value text-yellow-700">0</div>
+        <div class="stat-label">Потребують обережності</div>
+      </div>
+      <div class="stat-item">
+        <div id="caloriesToday" class="stat-value text-blue-600">0</div>
+        <div class="stat-label">Калорій сьогодні</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- My Products Section -->
+  <div id="myProductsSection" class="p-6 bg-gray-50 rounded-xl shadow-inner section">
+    <h2 class="section-title"><i class="fas fa-box-open text-indigo-600"></i> Мої Додані Продукти</h2>
+    <div id="myProductsOutput" class="text-gray-700">
+      <p class="text-center text-gray-500">Ваші власні продукти будуть відображатися тут.</p>
+    </div>
+  </div>
+
+  <!-- AI Assistant Section (Combines Ingredient Checker, Custom Product, Recipe, Meal Plan, Healthy Foods, Ask AI) -->
+  <div id="aiAssistantSection" class="p-6 bg-gray-50 rounded-xl shadow-inner section">
+    <h2 class="section-title"><i class="fas fa-robot text-indigo-600"></i> Ваш ШІ-Помічник</h2>
+
+    <!-- Ingredient Checker Section -->
+    <div class="p-4 bg-white rounded-xl shadow-sm mb-6 border border-gray-200">
+      <h3 class="text-xl font-semibold text-gray-800 mb-3"><i class="fas fa-flask text-indigo-500"></i> Перевірка Інгредієнта</h3>
+      <div class="mb-4">
+        <label for="ingredientCheckerInput" class="block text-gray-700 text-sm font-bold mb-2">Введіть інгредієнт для перевірки:</label>
+        <input type="text" id="ingredientCheckerInput" class="input-field" placeholder="Наприклад: 'глютен', 'лактоза', 'арахіс'">
+      </div>
+      <button id="checkIngredientBtn" class="primary-button w-full">
+        <span id="checkIngredientButtonText"><i class="fas fa-check-circle"></i> Перевірити Інгредієнт</span>
+        <div id="checkIngredientSpinner" class="loading-spinner"></div>
+      </button>
+      <div id="ingredientCheckerOutput" class="mt-4 p-4 bg-gray-50 rounded-lg shadow-inner text-gray-700 leading-relaxed hidden"></div>
+    </div>
+
+    <!-- Add Custom Product Section -->
+    <div class="p-4 bg-white rounded-xl shadow-sm mb-6 border border-gray-200">
+      <h3 class="text-xl font-semibold text-gray-800 mb-3"><i class="fas fa-plus-circle text-indigo-500"></i> Додати Власний Продукт</h3>
+      <div class="mb-4">
+        <label for="newProductName" class="block text-gray-700 text-sm font-bold mb-2">Назва продукту:</label>
+        <input type="text" id="newProductName" class="input-field" placeholder="Наприклад: 'Домашній хліб'">
+      </div>
+      <div class="mb-4">
+        <label for="newProductIngredients" class="block text-gray-700 text-sm font-bold mb-2">Інгредієнти (через кому):</label>
+        <textarea id="newProductIngredients" class="input-field h-24 resize-y" placeholder="Наприклад: 'борошно пшеничне, вода, дріжджі, сіль'"></textarea>
+      </div>
+      <button id="addCustomProductBtn" class="primary-button w-full">
+        <i class="fas fa-folder-plus"></i> Додати Продукт
+      </button>
+      <p id="customProductStatus" class="text-center text-sm mt-3 text-gray-600"></p>
+    </div>
+
+    <!-- Recipe Generation Section -->
+    <div class="p-4 bg-white rounded-xl shadow-sm mb-6 border border-gray-200">
+      <h3 class="text-xl font-semibold text-gray-800 mb-3"><i class="fas fa-utensils text-indigo-500"></i> Генерація Рецептів</h3>
+      <div class="mb-4">
+        <label for="recipeIngredientsInput" class="block text-gray-700 text-sm font-bold mb-2">Введіть інгредієнти (через кому):</label>
+        <input type="text" id="recipeIngredientsInput" class="input-field" placeholder="Наприклад: 'курка, рис, броколі'">
+      </div>
+      <button id="generateRecipeBtn" class="primary-button w-full">
+        <span id="generateRecipeButtonText"><i class="fas fa-hat-chef"></i> Згенерувати Рецепт</span>
+        <div id="generateRecipeSpinner" class="loading-spinner"></div>
+      </button>
+      <div id="generatedRecipeOutput" class="mt-4 p-4 bg-gray-50 rounded-lg shadow-inner text-gray-700 leading-relaxed hidden"></div>
+    </div>
+
+    <!-- AI-Powered Meal Plan Generator Section -->
+    <div class="p-4 bg-white rounded-xl shadow-sm mb-6 border border-gray-200">
+      <h3 class="text-xl font-semibold text-gray-800 mb-3"><i class="fas fa-calendar-alt text-indigo-500"></i> Генератор Планів Харчування</h3>
+      <div class="mb-4">
+        <label for="mealPlanType" class="block text-gray-700 text-sm font-bold mb-2">Тип прийому їжі:</label>
+        <select id="mealPlanType" class="input-field">
+          <option value="весь день">Весь день (сніданок, обід, вечеря)</option>
+          <option value="сніданок">Сніданок</option>
+          <option value="обід">Обід</option>
+          <option value="вечеря">Вечеря</option>
+        </select>
+      </div>
+      <div class="mb-4">
+        <label for="mealPlanCuisine" class="block text-gray-700 text-sm font-bold mb-2">Бажана кухня (необов'язково):</label>
+        <input type="text" id="mealPlanCuisine" class="input-field" placeholder="Наприклад: 'італійська', 'українська'">
+      </div>
+      <div class="mb-4">
+        <label for="mealPlanAvailableIngredients" class="block text-gray-700 text-sm font-bold mb-2">Доступні інгредієнти (через кому, необов'язково):</label>
+        <input type="text" id="mealPlanAvailableIngredients" class="input-field" placeholder="Наприклад: 'курка, яйця, овочі'">
+      </div>
+      <button id="generateMealPlanBtn" class="primary-button w-full">
+        <span id="generateMealPlanButtonText"><i class="fas fa-calendar-check"></i> Згенерувати План Харчування</span>
+        <div id="generateMealPlanSpinner" class="loading-spinner"></div>
+      </button>
+      <div id="generatedMealPlanOutput" class="mt-4 p-4 bg-gray-50 rounded-lg shadow-inner text-gray-700 leading-relaxed hidden"></div>
+    </div>
+
+    <!-- Top 5 Healthy Foods Section -->
+    <div class="p-4 bg-white rounded-xl shadow-sm mb-6 border border-gray-200">
+      <h3 class="text-xl font-semibold text-gray-800 mb-3"><i class="fas fa-seedling text-indigo-500"></i> ТОП-5 Здорових Продуктів</h3>
+      <button id="getHealthyFoodsBtn" class="primary-button w-full">
+        <span id="getHealthyFoodsButtonText"><i class="fas fa-apple-alt"></i> Отримати Рекомендації</span>
+        <div id="getHealthyFoodsSpinner" class="loading-spinner"></div>
+      </button>
+      <div id="healthyFoodsOutput" class="mt-4 p-4 bg-gray-50 rounded-lg shadow-inner text-gray-700 leading-relaxed hidden"></div>
+    </div>
+
+    <!-- Ask AI a Diet Question Section -->
+    <div class="p-4 bg-white rounded-xl shadow-sm border border-gray-200">
+      <h3 class="text-xl font-semibold text-gray-800 mb-3"><i class="fas fa-comments text-indigo-500"></i> Запитайте ШІ про Дієту</h3>
+      <div class="mb-4">
+        <label for="dietQuestionInput" class="block text-gray-700 text-sm font-bold mb-2">Ваше запитання:</label>
+        <textarea id="dietQuestionInput" class="input-field h-24 resize-y" placeholder="Наприклад: 'Чи можна мені їсти банани при діабеті?'"></textarea>
+      </div>
+      <button id="askDietQuestionBtn" class="primary-button w-full">
+        <span id="askDietQuestionButtonText"><i class="fas fa-question-circle"></i> Запитати</span>
+        <div id="askDietQuestionSpinner" class="loading-spinner"></div>
+      </button>
+      <div id="dietQuestionOutput" class="mt-4 p-4 bg-gray-50 rounded-lg shadow-inner text-gray-700 leading-relaxed hidden"></div>
+    </div>
+  </div>
+
+  <!-- Message Box Section -->
+  <div id="messageBox" class="fixed bottom-5 left-1/2 -translate-x-1/2 bg-red-600 text-white p-4 rounded-lg shadow-xl hidden z-50">
+    <p id="messageText"></p>
+    <button onclick="document.getElementById('messageBox').classList.add('hidden')" class="absolute top-1 right-2 text-lg font-bold">&times;</button>
+  </div>
+
+  <!-- Custom Confirmation Modal -->
+  <div id="confirmationModal" class="fixed inset-0 bg-gray-600 bg-opacity-50 flex items-center justify-center hidden z-50">
+    <div class="bg-white p-8 rounded-lg shadow-xl max-w-sm w-full">
+      <p id="confirmationMessage" class="text-lg text-gray-800 mb-6 text-center"></p>
+      <div class="flex justify-center gap-4">
+        <button id="confirmYesBtn" class="primary-button px-6 py-3">Так</button>
+        <button id="confirmNoBtn" class="secondary-button px-6 py-3">Ні</button>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+<!-- Bottom Navigation Bar -->
+<nav class="bottom-nav">
+  <a href="#" class="nav-item active" data-section="profileSection">
+    <i class="fas fa-user"></i>
+    <span>Профіль</span>
+  </a>
+  <a href="#" class="nav-item" data-section="scannerSection">
+    <i class="fas fa-barcode"></i>
+    <span>Сканер</span>
+  </a>
+  <a href="#" class="nav-item" data-section="historySection">
+    <i class="fas fa-history"></i>
+    <span>Історія</span>
+  </a>
+  <a href="#" class="nav-item" data-section="statisticsSection">
+    <i class="fas fa-chart-bar"></i>
+    <span>Статистика</span>
+  </a>
+  <a href="#" class="nav-item" data-section="myProductsSection">
+    <i class="fas fa-box-open"></i>
+    <span>Мої Продукти</span>
+  </a>
+  <a href="#" class="nav-item" data-section="aiAssistantSection">
+    <i class="fas fa-robot"></i>
+    <span>ШІ-помічник</span>
+  </a>
+</nav>
+
+<script type="module">
+  // Mock product database (extended with more nutritional info, GI/GL, categories)
+  const initialProductsDB = [
+      {
+          id: '1',
+          name: 'Молоко 2.5%',
+          barcode: '482000000001',
+          ingredients: 'Молоко коров\'яче нормалізоване',
+          nutrition: {
+              calories: 53, proteins: 2.8, fats: 2.5, carbs: 4.7,
+              fiber: 0, cholesterol: 10, vitamins: { A: 100, C: 1, D: 1, B12: 0.4 },
+              minerals: { calcium: 120, iron: 0.1, potassium: 150 }
+          },
+          allergens: ['лактоза'],
+          portionSizes: [{ unit: 'склянка', grams: 200 }, { unit: '100г', grams: 100 }],
+          category: 'Молочні продукти',
+          countryOfOrigin: 'Україна',
+          gi: 30, gl: 1.4 // Low GI/GL
+      },
+      {
+          id: '2',
+          name: 'Хліб Житній',
+          barcode: '482000000002',
+          ingredients: 'Борошно житнє, борошно пшеничне, вода, дріжджі, сіль, цукор, солод',
+          nutrition: {
+              calories: 250, proteins: 7.5, fats: 1.5, carbs: 50,
+              fiber: 6.5, cholesterol: 0, vitamins: { A: 0, C: 0, D: 0, B12: 0 },
+              minerals: { calcium: 30, iron: 2, potassium: 200 }
+          },
+          allergens: ['глютен', 'цукор'],
+          portionSizes: [{ unit: 'шматок', grams: 30 }, { unit: '100г', grams: 100 }],
+          category: 'Випічка',
+          countryOfOrigin: 'Україна',
+          gi: 65, gl: 19.5 // Medium-High GI/GL for a slice
+      },
+      {
+          id: '3',
+          name: 'Шоколад Чорний 70%',
+          barcode: '482000000003',
+          ingredients: 'Какао терте, цукор, какао-масло, емульгатор (соєвий лецитин), ванілін',
+          nutrition: {
+              calories: 550, proteins: 8, fats: 35, carbs: 45,
+              fiber: 10, cholesterol: 0, vitamins: { A: 0, C: 0, D: 0, B12: 0 },
+              minerals: { calcium: 70, iron: 12, potassium: 700 }
+          },
+          allergens: ['соя', 'цукор'],
+          portionSizes: [{ unit: 'плитка', grams: 100 }, { unit: 'шматок', grams: 10 }],
+          category: 'Солодощі',
+          countryOfOrigin: 'Швейцарія',
+          gi: 22, gl: 9.9 // Low GI, but high sugar content
+      },
+      {
+          id: '4',
+          name: 'Йогурт Грецький без наповнювачів',
+          barcode: '482000000004',
+          ingredients: 'Молоко коров\'яче нормалізоване, закваска бактеріальна',
+          nutrition: {
+              calories: 60, proteins: 10, fats: 2, carbs: 4,
+              fiber: 0, cholesterol: 8, vitamins: { A: 50, C: 0, D: 0.5, B12: 0.2 },
+              minerals: { calcium: 150, iron: 0.1, potassium: 200 }
+          },
+          allergens: ['лактоза'],
+          portionSizes: [{ unit: 'порція', grams: 150 }, { unit: '100г', grams: 100 }],
+          category: 'Молочні продукти',
+          countryOfOrigin: 'Греція',
+          gi: 15, gl: 0.6
+      },
+      {
+          id: '5',
+          name: 'Вівсяні пластівці',
+          barcode: '482000000005',
+          ingredients: 'Пластівці вівсяні',
+          nutrition: {
+              calories: 370, proteins: 13, fats: 7, carbs: 60,
+              fiber: 10, cholesterol: 0, vitamins: { A: 0, C: 0, D: 0, B12: 0 },
+              minerals: { calcium: 50, iron: 4, potassium: 400 }
+          },
+          allergens: ['глютен'], // May contain traces of gluten if not certified gluten-free
+          portionSizes: [{ unit: 'порція', grams: 40 }, { unit: '100г', grams: 100 }],
+          category: 'Зернові',
+          countryOfOrigin: 'Україна',
+          gi: 55, gl: 22 // Medium GI/GL
+      },
+      {
+          id: '6',
+          name: 'Мигдальне молоко без цукру',
+          barcode: '482000000006',
+          ingredients: 'Вода, мигдаль (2.5%), сіль, стабілізатор (геланова камедь), вітаміни (В2, В12, D, E)',
+          nutrition: {
+              calories: 24, proteins: 0.5, fats: 2.2, carbs: 0.1,
+              fiber: 0.3, cholesterol: 0, vitamins: { A: 0, C: 0, D: 1, B12: 0.6 },
+              minerals: { calcium: 160, iron: 0.2, potassium: 10 }
+          },
+          allergens: ['горіхи'],
+          portionSizes: [{ unit: 'склянка', grams: 240 }, { unit: '100г', grams: 100 }],
+          category: 'Напої',
+          countryOfOrigin: 'Іспанія',
+          gi: 15, gl: 0.01
+      },
+      {
+          id: '7',
+          name: 'Куряче філе',
+          barcode: '482000000007',
+          ingredients: 'Філе куряче',
+          nutrition: {
+              calories: 113, proteins: 23, fats: 2, carbs: 0,
+              fiber: 0, cholesterol: 85, vitamins: { A: 0, C: 0, D: 0, B12: 0.3 },
+              minerals: { calcium: 10, iron: 1.5, potassium: 250 }
+          },
+          allergens: [],
+          portionSizes: [{ unit: 'порція', grams: 100 }],
+          category: 'М\'ясо',
+          countryOfOrigin: 'Україна',
+          gi: 0, gl: 0
+      },
+      {
+          id: '8',
+          name: 'Стевія підсолоджувач',
+          barcode: '482000000008',
+          ingredients: 'Екстракт стевії, еритритол',
+          nutrition: {
+              calories: 0, proteins: 0, fats: 0, carbs: 0,
+              fiber: 0, cholesterol: 0, vitamins: { A: 0, C: 0, D: 0, B12: 0 },
+              minerals: { calcium: 0, iron: 0, potassium: 0 }
+          },
+          allergens: [],
+          portionSizes: [{ unit: 'пакетик', grams: 1 }],
+          category: 'Підсолоджувачі',
+          countryOfOrigin: 'Китай',
+          gi: 0, gl: 0
+      },
+      {
+          id: '9',
+          name: 'Безглютеновий хліб',
+          barcode: '482000000009',
+          ingredients: 'Вода, кукурудзяний крохмаль, рисове борошно, соняшникова олія, дріжджі, сіль, цукор, загусник (гідроксипропілметилцелюлоза)',
+          nutrition: {
+              calories: 230, proteins: 3, fats: 4, carbs: 45,
+              fiber: 3, cholesterol: 0, vitamins: { A: 0, C: 0, D: 0, B12: 0 },
+              minerals: { calcium: 20, iron: 1, potassium: 100 }
+          },
+          allergens: ['цукор'],
+          portionSizes: [{ unit: 'шматок', grams: 25 }, { unit: '100г', grams: 100 }],
+          category: 'Випічка',
+          countryOfOrigin: 'Німеччина',
+          gi: 75, gl: 11.25 // High GI
+      },
+      {
+          id: '10',
+          name: 'Веганський сир тофу',
+          barcode: '482000000010',
+          ingredients: 'Вода, соєві боби, коагулянт (сульфат кальцію)',
+          nutrition: {
+              calories: 76, proteins: 8, fats: 4.8, carbs: 1.9,
+              fiber: 0.3, cholesterol: 0, vitamins: { A: 0, C: 0, D: 0, B12: 0 },
+              minerals: { calcium: 350, iron: 2.7, potassium: 120 }
+          },
+          allergens: ['соя'],
+          portionSizes: [{ unit: 'порція', grams: 100 }],
+          category: 'Веганські продукти',
+          countryOfOrigin: 'Китай',
+          gi: 15, gl: 0.3
+      },
+      {
+          id: '11',
+          name: 'Апельсиновий сік',
+          barcode: '482000000011',
+          ingredients: 'Апельсиновий сік концентрований, вода, цукор',
+          nutrition: {
+              calories: 45, proteins: 0.7, fats: 0.1, carbs: 10,
+              fiber: 0.2, cholesterol: 0, vitamins: { A: 20, C: 50, D: 0, B12: 0 },
+              minerals: { calcium: 10, iron: 0.1, potassium: 200 }
+          },
+          allergens: ['цукор'], // Added for sugar restriction testing
+          portionSizes: [{ unit: 'склянка', grams: 240 }, { unit: '100г', grams: 100 }],
+          category: 'Напої',
+          countryOfOrigin: 'Бразилія',
+          gi: 50, gl: 12 // Medium GI/GL, high sugar
+      },
+      {
+          id: '12',
+          name: 'Яблуко',
+          barcode: '482000000012',
+          ingredients: 'Яблуко',
+          nutrition: {
+              calories: 52, proteins: 0.3, fats: 0.2, carbs: 14,
+              fiber: 2.4, cholesterol: 0, vitamins: { A: 3, C: 4.6, D: 0, B12: 0 },
+              minerals: { calcium: 6, iron: 0.12, potassium: 107 }
+          },
+          allergens: [],
+          portionSizes: [{ unit: 'середнє', grams: 182 }, { unit: '100г', grams: 100 }],
+          category: 'Фрукти',
+          countryOfOrigin: 'Польща',
+          gi: 36, gl: 5 // Low GI/GL
+      },
+      {
+          id: '13',
+          name: 'Сосиски молочні',
+          barcode: '482000000013',
+          ingredients: 'М\'ясо куряче, вода, жир свинячий, молоко сухе, сіль, спеції, стабілізатори',
+          nutrition: {
+              calories: 280, proteins: 12, fats: 25, carbs: 2,
+              fiber: 0, cholesterol: 70, vitamins: { A: 0, C: 0, D: 0, B12: 0.8 },
+              minerals: { calcium: 15, iron: 1.2, potassium: 180 }
+          },
+          allergens: ['лактоза', 'м\'ясо'], // For lactose restriction, and meat for vegan
+          portionSizes: [{ unit: 'штука', grams: 50 }, { unit: '100г', grams: 100 }],
+          category: 'М\'ясні продукти',
+          countryOfOrigin: 'Україна',
+          gi: 0, gl: 0
+      },
+      {
+          id: '14',
+          name: 'Печиво вівсяне',
+          barcode: '482000000014',
+          ingredients: 'Борошно пшеничне, цукор, маргарин, пластівці вівсяні, розпушувач, ванілін',
+          nutrition: {
+              calories: 450, proteins: 6, fats: 20, carbs: 60,
+              fiber: 3.5, cholesterol: 0, vitamins: { A: 0, C: 0, D: 0, B12: 0 },
+              minerals: { calcium: 20, iron: 1.5, potassium: 150 }
+          },
+          allergens: ['глютен', 'цукор'], // For gluten and sugar restriction
+          portionSizes: [{ unit: 'штука', grams: 20 }, { unit: '100г', grams: 100 }],
+          category: 'Випічка',
+          countryOfOrigin: 'Україна',
+          gi: 70, gl: 14 // High GI/GL
+      },
+      {
+          id: '15',
+          name: 'Безлактозний йогурт',
+          barcode: '482000000015',
+          ingredients: 'Молоко безлактозне нормалізоване, закваска бактеріальна',
+          nutrition: {
+              calories: 60, proteins: 10, fats: 2, carbs: 4,
+              fiber: 0, cholesterol: 8, vitamins: { A: 50, C: 0, D: 0.5, B12: 0.2 },
+              minerals: { calcium: 150, iron: 0.1, potassium: 200 }
+          },
+          allergens: [], // Should be fine for lactose
+          portionSizes: [{ unit: 'порція', grams: 150 }, { unit: '100г', grams: 100 }],
+          category: 'Молочні продукти',
+          countryOfOrigin: 'Україна',
+          gi: 15, gl: 0.6
+      },
+      {
+          id: '16',
+          name: 'Арахісова паста',
+          barcode: '482000000016',
+          ingredients: 'Арахіс смажений, сіль, цукор',
+          nutrition: {
+              calories: 588, proteins: 25, fats: 50, carbs: 20,
+              fiber: 8, cholesterol: 0, vitamins: { A: 0, C: 0, D: 0, B12: 0 },
+              minerals: { calcium: 50, iron: 2, potassium: 600 }
+          },
+          allergens: ['горіхи', 'цукор'], // For nuts and sugar
+          portionSizes: [{ unit: 'ложка', grams: 15 }, { unit: '100г', grams: 100 }],
+          category: 'Горіхові пасти',
+          countryOfOrigin: 'США',
+          gi: 40, gl: 6 // Low GI, but high sugar
+      },
+      {
+          id: '17',
+          name: 'Броколі заморожена',
+          barcode: '482000000017',
+          ingredients: 'Броколі',
+          nutrition: {
+              calories: 34, proteins: 2.8, fats: 0.4, carbs: 6.6,
+              fiber: 2.6, cholesterol: 0, vitamins: { A: 31, C: 89.2, D: 0, B12: 0 },
+              minerals: { calcium: 47, iron: 0.7, potassium: 316 }
+          },
+          allergens: [],
+          portionSizes: [{ unit: 'порція', grams: 100 }],
+          category: 'Овочі',
+          countryOfOrigin: 'Польща',
+          gi: 15, gl: 0.9
+      },
+      {
+          id: '18',
+          name: 'Курячі яйця',
+          barcode: '482000000018',
+          ingredients: 'Яйця курячі',
+          nutrition: {
+              calories: 155, proteins: 13, fats: 11, carbs: 1.1,
+              fiber: 0, cholesterol: 373, vitamins: { A: 140, C: 0, D: 2.1, B12: 0.9 },
+              minerals: { calcium: 50, iron: 1.2, potassium: 130 }
+          },
+          allergens: ['яйця'],
+          portionSizes: [{ unit: 'штука', grams: 50 }],
+          category: 'Яйця',
+          countryOfOrigin: 'Україна',
+          gi: 0, gl: 0
+      },
+      {
+          id: '19',
+          name: 'Мед натуральний',
+          barcode: '482000000019',
+          ingredients: 'Мед натуральний',
+          nutrition: {
+              calories: 304, proteins: 0.3, fats: 0, carbs: 82,
+              fiber: 0.2, cholesterol: 0, vitamins: { A: 0, C: 0.5, D: 0, B12: 0 },
+              minerals: { calcium: 6, iron: 0.4, potassium: 52 }
+          },
+          allergens: ['мед'], // For vegan restriction
+          portionSizes: [{ unit: 'ложка', grams: 21 }, { unit: '100г', grams: 100 }],
+          category: 'Підсолоджувачі',
+          countryOfOrigin: 'Україна',
+          gi: 50, gl: 41 // High GL
+      },
+      {
+          id: '20',
+          name: 'Цукерки желейні',
+          barcode: '482000000020',
+          ingredients: 'Цукор, патока, желатин, лимонна кислота, ароматизатори, барвники',
+          nutrition: {
+              calories: 350, proteins: 5, fats: 0, carbs: 85,
+              fiber: 0, cholesterol: 0, vitamins: { A: 0, C: 0, D: 0, B12: 0 },
+              minerals: { calcium: 0, iron: 0, potassium: 0 }
+          },
+          allergens: ['цукор'],
+          portionSizes: [{ unit: 'штука', grams: 10 }, { unit: '100г', grams: 100 }],
+          category: 'Солодощі',
+          countryOfOrigin: 'Україна',
+          gi: 70, gl: 29.75 // High GI/GL
+      },
+      {
+          id: '21',
+          name: 'Кіноа',
+          barcode: '482000000021',
+          ingredients: 'Кіноа',
+          nutrition: {
+              calories: 368, proteins: 14, fats: 6, carbs: 64,
+              fiber: 7, cholesterol: 0, vitamins: { A: 0, C: 0, D: 0, B12: 0 },
+              minerals: { calcium: 47, iron: 4.6, potassium: 563 }
+          },
+          allergens: [],
+          portionSizes: [{ unit: 'порція', grams: 50 }, { unit: '100г', grams: 100 }],
+          category: 'Зернові',
+          countryOfOrigin: 'Перу',
+          gi: 53, gl: 32 // Medium GI, High GL
+      },
+      {
+          id: '22',
+          name: 'Лосось свіжий',
+          barcode: '482000000022',
+          ingredients: 'Лосось',
+          nutrition: {
+              calories: 208, proteins: 20, fats: 13, carbs: 0,
+              fiber: 0, cholesterol: 63, vitamins: { A: 0, C: 0, D: 10, B12: 3.2 },
+              minerals: { calcium: 12, iron: 0.3, potassium: 363 }
+          },
+          allergens: [],
+          portionSizes: [{ unit: 'філе', grams: 150 }, { unit: '100г', grams: 100 }],
+          category: 'Риба',
+          countryOfOrigin: 'Норвегія',
+          gi: 0, gl: 0
+      },
+      {
+          id: '23',
+          name: 'Гречка',
+          barcode: '482000000023',
+          ingredients: 'Гречка',
+          nutrition: {
+              calories: 343, proteins: 13, fats: 3.4, carbs: 71.5,
+              fiber: 10, cholesterol: 0, vitamins: { A: 0, C: 0, D: 0, B12: 0 },
+              minerals: { calcium: 21, iron: 2.2, potassium: 460 }
+          },
+          allergens: [],
+          portionSizes: [{ unit: 'порція', grams: 50 }, { unit: '100г', grams: 100 }],
+          category: 'Зернові',
+          countryOfOrigin: 'Україна',
+          gi: 55, gl: 39.3 // Medium GI, High GL
+      },
+      {
+          id: '24',
+          name: 'Сир твердий',
+          barcode: '482000000024',
+          ingredients: 'Молоко коров\'яче, закваска, сичужний фермент, сіль',
+          nutrition: {
+              calories: 360, proteins: 25, fats: 28, carbs: 1.3,
+              fiber: 0, cholesterol: 100, vitamins: { A: 260, C: 0, D: 0.5, B12: 1.5 },
+              minerals: { calcium: 700, iron: 0.5, potassium: 90 }
+          },
+          allergens: ['лактоза'],
+          portionSizes: [{ unit: 'шматок', grams: 30 }, { unit: '100г', grams: 100 }],
+          category: 'Молочні продукти',
+          countryOfOrigin: 'Швейцарія',
+          gi: 0, gl: 0
+      },
+      {
+          id: '25',
+          name: 'Кукурудзяні пластівці',
+          barcode: '482000000025',
+          ingredients: 'Кукурудза, цукор, сіль, екстракт ячмінного солоду',
+          nutrition: {
+              calories: 378, proteins: 7, fats: 1, carbs: 84,
+              fiber: 3, cholesterol: 0, vitamins: { A: 0, C: 0, D: 0, B12: 0 },
+              minerals: { calcium: 5, iron: 8, potassium: 100 }
+          },
+          allergens: ['цукор', 'глютен'],
+          portionSizes: [{ unit: 'порція', grams: 30 }, { unit: '100г', grams: 100 }],
+          category: 'Зернові',
+          countryOfOrigin: 'США',
+          gi: 82, gl: 25 // Very High GI/GL
+      },
+      {
+          id: '26',
+          name: 'Печиво "Oreo" Original',
+          barcode: '004400003009',
+          ingredients: 'Цукор, борошно пшеничне, пальмова олія, какао-порошок зі зниженим вмістом жиру (4,5%), крохмаль пшеничний, сироп глюкозно-фруктозний, розпушувачі (гідрокарбонат калію, гідрокарбонат амонію, гідрокарбонат натрію), сіль, емульгатор (соєвий лецитин), ароматизатор ванілін.',
+          nutrition: {
+              calories: 488, proteins: 5.5, fats: 20.5, carbs: 68.5,
+              fiber: 2.5, cholesterol: 0, vitamins: { A: 0, C: 0, D: 0, B12: 0 },
+              minerals: { calcium: 10, iron: 2, potassium: 100 },
+          },
+          allergens: ['глютен', 'соя', 'цукор'],
+          portionSizes: [{ unit: 'печиво', grams: 11 }, { unit: '100г', grams: 100 }],
+          category: 'Випічка',
+          countryOfOrigin: 'США',
+          gi: 70, gl: 24 // High GI/GL
+      }
+  ];
+
+  // Combined product database (mock + custom from Firestore)
+  let productsDB = [...initialProductsDB];
+  let customProducts = []; // To store custom products fetched from Firestore
+
+  // DOM elements references
+  const userNameInput = document.getElementById('userName');
+  const userIdDisplay = document.getElementById('userIdDisplay'); // New element for user ID
+  const restrictionCheckboxes = document.querySelectorAll('input[type="checkbox"][id^="restriction"]');
+  const saveProfileBtn = document.getElementById('saveProfileBtn');
+  const profileStatus = document.getElementById('profileStatus');
+  const productInput = document.getElementById('productInput');
+  const scanProductBtn = document.getElementById('scanProductBtn');
+  const scanButtonText = document.getElementById('scanButtonText');
+  const loadingSpinner = document.getElementById('loadingSpinner');
+  const resultsSection = document.getElementById('resultsSection');
+  const productNameElem = document.getElementById('productName');
+  const productStatusElem = document.getElementById('productStatus');
+  const llmExplanationElem = document.getElementById('llmExplanation');
+  const productIngredientsElem = document.getElementById('productIngredients');
+  const nutritionCaloriesElem = document.getElementById('nutritionCalories');
+  const nutritionProteinsElem = document.getElementById('nutritionProteins');
+  const nutritionFatsElem = document.getElementById('nutritionFats');
+  const nutritionCarbsElem = document.getElementById('nutritionCarbs');
+  const nutritionFiberElem = document.getElementById('nutritionFiber');
+  const nutritionCholesterolElem = document.getElementById('nutritionCholesterol');
+  const nutritionVitAElem = document.getElementById('nutritionVitA');
+  const nutritionVitCElem = document.getElementById('nutritionVitC');
+  const nutritionVitDElem = document.getElementById('nutritionVitD');
+  const nutritionVitB12Elem = document.getElementById('nutritionVitB12');
+  const nutritionCalciumElem = document.getElementById('nutritionCalcium');
+  const nutritionIronElem = document.getElementById('nutritionIron');
+  const nutritionPotassiumElem = document.getElementById('nutritionPotassium');
+  const nutritionGIElem = document.getElementById('nutritionGI');
+  const nutritionGLElem = document.getElementById('nutritionGL');
+  const productImageElem = document.getElementById('productImage');
+  const messageBox = document.getElementById('messageBox');
+  const messageText = document.getElementById('messageText');
+
+  // Elements for Alternatives
+  const alternativesSection = document.getElementById('alternativesSection');
+  const findAlternativesBtn = document.getElementById('findAlternativesBtn');
+  const alternativesButtonText = document.getElementById('alternativesButtonText');
+  const alternativesSpinner = document.getElementById('alternativesSpinner');
+  const alternativeSuggestions = document.getElementById('alternativeSuggestions');
+
+  // Elements for Recipe Generation
+  const recipeIngredientsInput = document.getElementById('recipeIngredientsInput');
+  const generateRecipeBtn = document.getElementById('generateRecipeBtn');
+  const generateRecipeButtonText = document.getElementById('generateRecipeButtonText');
+  const generateRecipeSpinner = document.getElementById('generateRecipeSpinner');
+  const generatedRecipeOutput = document.getElementById('generatedRecipeOutput');
+
+  // Elements for Ingredient Checker
+  const ingredientCheckerInput = document.getElementById('ingredientCheckerInput');
+  const checkIngredientBtn = document.getElementById('checkIngredientBtn');
+  const checkIngredientButtonText = document.getElementById('checkIngredientButtonText');
+  const checkIngredientSpinner = document.getElementById('checkIngredientSpinner');
+  const ingredientCheckerOutput = document.getElementById('ingredientCheckerOutput');
+
+  // Elements for Add Custom Product
+  const newProductNameInput = document.getElementById('newProductName');
+  const newProductIngredientsInput = document.getElementById('newProductIngredients');
+  const addCustomProductBtn = document.getElementById('addCustomProductBtn');
+  const customProductStatus = document.getElementById('customProductStatus');
+
+  // Elements for Nutritional Impact Summary
+  const nutritionalImpactSection = document.getElementById('nutritionalImpactSection');
+  const nutritionalImpactOutput = document.getElementById('nutritionalImpactOutput');
+
+  // Elements for Meal Plan Generator
+  const mealPlanTypeSelect = document.getElementById('mealPlanType');
+  const mealPlanCuisineInput = document.getElementById('mealPlanCuisine');
+  const mealPlanAvailableIngredientsInput = document.getElementById('mealPlanAvailableIngredients');
+  const generateMealPlanBtn = document.getElementById('generateMealPlanBtn');
+  const generateMealPlanButtonText = document.getElementById('generateMealPlanButtonText');
+  const generateMealPlanSpinner = document.getElementById('generateMealPlanSpinner');
+  const generatedMealPlanOutput = document.getElementById('generatedMealPlanOutput');
+
+  // Element for Scan History
+  const scanHistoryOutput = document.getElementById('scanHistoryOutput');
+
+  // Elements for Statistics
+  const totalScansElem = document.getElementById('totalScans');
+  const allowedScansElem = document.getElementById('allowedScans');
+  const forbiddenScansElem = document.getElementById('forbiddenScans');
+  const cautionScansElem = document.getElementById('cautionScans');
+  const caloriesTodayElem = document.getElementById('caloriesToday');
+
+  // Elements for Top 5 Healthy Foods
+  const getHealthyFoodsBtn = document.getElementById('getHealthyFoodsBtn');
+  const getHealthyFoodsButtonText = document.getElementById('getHealthyFoodsButtonText');
+  const getHealthyFoodsSpinner = document.getElementById('getHealthyFoodsSpinner');
+  const healthyFoodsOutput = document.getElementById('healthyFoodsOutput');
+
+  // Elements for Ask AI a Diet Question
+  const dietQuestionInput = document.getElementById('dietQuestionInput');
+  const askDietQuestionBtn = document.getElementById('askDietQuestionBtn');
+  const askDietQuestionButtonText = document.getElementById('askDietQuestionButtonText');
+  const askDietQuestionSpinner = document.getElementById('askDietQuestionSpinner');
+  const dietQuestionOutput = document.getElementById('dietQuestionOutput');
+
+  // Elements for My Products Section
+  const myProductsOutput = document.getElementById('myProductsOutput');
+
+  // Sections for navigation
+  const profileSection = document.getElementById('profileSection');
+  const scannerSection = document.getElementById('scannerSection');
+  const historySection = document.getElementById('historySection');
+  const statisticsSection = document.getElementById('statisticsSection');
+  const myProductsSection = document.getElementById('myProductsSection'); // New section
+  const aiAssistantSection = document.getElementById('aiAssistantSection');
+  const navItems = document.querySelectorAll('.nav-item');
+
+  // Confirmation Modal elements
+  const confirmationModal = document.getElementById('confirmationModal');
+  const confirmationMessage = document.getElementById('confirmationMessage');
+  const confirmYesBtn = document.getElementById('confirmYesBtn');
+  const confirmNoBtn = document.getElementById('confirmNoBtn');
+
+  let onConfirmCallback = null; // To store the callback function
+
+  // User profile state variable (initialized with default values)
+  let userProfile = {
+      name: '',
+      restrictions: [],
+      dailyCalories: 0,
+      lastCalorieDate: '',
+      dailyScans: { allowed: 0, forbidden: 0, caution: 0 },
+      scanHistory: [] // Initialize scanHistory here as it's part of the profile state
+  };
+  let currentForbiddenProduct = null; // To store the product that was forbidden for alternative suggestions
+
+  // Function to display temporary messages to the user
+  function showMessage(message, isError = false) {
+      messageText.textContent = message;
+      messageBox.classList.remove('hidden', 'bg-green-600', 'bg-red-600');
+      if (isError) {
+          messageBox.classList.add('bg-red-600');
+      } else {
+          messageBox.classList.add('bg-green-600');
+      }
+      setTimeout(() => {
+          messageBox.classList.add('hidden');
+      }, 5000);
+  }
+
+  // Functions for custom confirmation modal
+  function showConfirmModal(message, callback) {
+      confirmationMessage.textContent = message;
+      onConfirmCallback = callback;
+      confirmationModal.classList.remove('hidden');
+  }
+
+  function hideConfirmModal() {
+      confirmationModal.classList.add('hidden');
+      onConfirmCallback = null;
+  }
+
+  confirmYesBtn.addEventListener('click', () => {
+      if (onConfirmCallback) {
+          onConfirmCallback(true);
+      }
+      hideConfirmModal();
+  });
+
+  confirmNoBtn.addEventListener('click', () => {
+      if (onConfirmCallback) {
+          onConfirmCallback(false);
+      }
+      hideConfirmModal();
+  });
+
+
+  // Function to control section visibility based on navigation clicks
+  function showSection(sectionId) {
+      document.querySelectorAll('.section').forEach(section => {
+          section.classList.remove('active');
+      });
+      document.getElementById(sectionId).classList.add('active');
+
+      navItems.forEach(item => {
+          if (item.dataset.section === sectionId) {
+              item.classList.add('active');
+          } else {
+              item.classList.remove('active');
+          }
+      });
+
+      // Special handling for My Products section to re-render when active
+      if (sectionId === 'myProductsSection') {
+          renderMyProducts();
+      }
+  }
+
+  // Add event listeners to navigation buttons for section switching
+  navItems.forEach(item => {
+      item.addEventListener('click', (e) => {
+          e.preventDefault();
+          showSection(item.dataset.section);
+      });
+  });
+
+  // Function to load user profile and all product data from Firebase or local storage
+  async function loadProfileAndAllProducts() {
+      // Wait until Firebase authentication is ready
+      if (!window.isAuthReady) {
+          document.addEventListener('firebaseAuthReady', loadProfileAndAllProducts, { once: true });
+          return;
+      }
+
+      // Display user ID
+      if (window.userId) {
+          userIdDisplay.value = window.userId;
+      } else {
+          userIdDisplay.value = 'Невідомий (локальний сеанс)';
+      }
+
+      // Attempt to load from Firebase Firestore if available
+      if (window.db && window.userId) {
+          const profileDocRef = window.firebase.doc(window.db, `artifacts/${appId}/users/${window.userId}/profile/userProfileDoc`);
+          const customProductsCollectionRef = window.firebase.collection(window.db, `artifacts/${appId}/users/${window.userId}/customProducts`);
+
+          try {
+              const profileSnap = await window.firebase.getDoc(profileDocRef);
+
+              if (profileSnap.exists()) {
+                  userProfile = profileSnap.data();
+                  console.log("User profile loaded from Firebase:", userProfile);
+              } else {
+                  console.log("User profile not found in Firebase, creating a new one.");
+                  userProfile = {
+                      name: '',
+                      restrictions: [],
+                      dailyCalories: 0,
+                      lastCalorieDate: '',
+                      dailyScans: { allowed: 0, forbidden: 0, caution: 0 },
+                      scanHistory: []
+                  };
+                  await window.firebase.setDoc(profileDocRef, userProfile); // Create initial profile
+                  console.log("New user profile created in Firebase.");
+              }
+
+              // Update UI with loaded profile data
+              userNameInput.value = userProfile.name;
+              restrictionCheckboxes.forEach(checkbox => {
+                  if (userProfile.restrictions.includes(checkbox.value)) {
+                      checkbox.checked = true;
+                  }
+              });
+
+              // Reset daily calories and scan counts if the date has changed
+              const today = new Date().toDateString();
+              if (userProfile.lastCalorieDate !== today) {
+                  userProfile.dailyCalories = 0;
+                  userProfile.dailyScans = { allowed: 0, forbidden: 0, caution: 0 };
+                  userProfile.lastCalorieDate = today;
+                  await window.firebase.setDoc(profileDocRef, userProfile, { merge: true }); // Merge to update only these fields
+                  console.log("Daily stats reset due to new day.");
+              }
+
+              profileStatus.textContent = `Профіль завантажено для ${userProfile.name || 'невідомого користувача'}.`;
+
+              // Set up real-time listener for scan history
+              const historyCollectionRef = window.firebase.collection(window.db, `artifacts/${appId}/users/${window.userId}/scanHistory`);
+              window.firebase.onSnapshot(window.firebase.query(historyCollectionRef, window.firebase.orderBy('timestamp', 'desc'), window.firebase.limit(10)), (snapshot) => {
+                  userProfile.scanHistory = snapshot.docs.map(doc => doc.data());
+                  console.log("Scan history updated by onSnapshot:", userProfile.scanHistory);
+                  renderScanHistory();
+                  renderStatistics();
+              }, (error) => {
+                  console.error("Error loading scan history with onSnapshot:", error);
+                  showMessage("Помилка завантаження історії сканувань.", true);
+              });
+
+              // Set up real-time listener for custom products
+              window.firebase.onSnapshot(customProductsCollectionRef, (snapshot) => {
+                  customProducts = snapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
+                  productsDB = [...initialProductsDB, ...customProducts]; // Rebuild productsDB
+                  console.log("Custom products updated by onSnapshot:", customProducts);
+                  renderMyProducts(); // Re-render my products section
+              }, (error) => {
+                  console.error("Error loading custom products with onSnapshot:", error);
+                  showMessage("Помилка завантаження власних продуктів.", true);
+              });
+
+
+          } catch (error) {
+              console.error("Error loading profile or custom products from Firebase:", error);
+              showMessage("Помилка завантаження профілю або власних продуктів з хмари.", true);
+              // Fallback to local storage if Firebase loading fails
+              loadProfileFromLocalStorage();
+          }
+      } else {
+          // Fallback to local storage if Firebase is not configured or user ID is missing
+          loadProfileFromLocalStorage();
+      }
+  }
+
+  // Helper function to load profile from local storage
+  function loadProfileFromLocalStorage() {
+      const savedProfile = localStorage.getItem('userProfile');
+      if (savedProfile) {
+          userProfile = JSON.parse(savedProfile);
+          // Ensure new fields are initialized if they don't exist in older local profiles
+          if (!userProfile.scanHistory) userProfile.scanHistory = [];
+          if (typeof userProfile.dailyCalories === 'undefined') userProfile.dailyCalories = 0;
+          if (typeof userProfile.lastCalorieDate === 'undefined') userProfile.lastCalorieDate = '';
+          if (typeof userProfile.dailyScans === 'undefined') userProfile.dailyScans = { allowed: 0, forbidden: 0, caution: 0 };
+
+          userNameInput.value = userProfile.name;
+          restrictionCheckboxes.forEach(checkbox => {
+              if (userProfile.restrictions.includes(checkbox.value)) {
+                  checkbox.checked = true;
+              }
+          });
+
+          const today = new Date().toDateString();
+          if (userProfile.lastCalorieDate !== today) {
+              userProfile.dailyCalories = 0;
+              userProfile.dailyScans = { allowed: 0, forbidden: 0, caution: 0 };
+              userProfile.lastCalorieDate = today;
+              localStorage.setItem('userProfile', JSON.stringify(userProfile));
+          }
+          profileStatus.textContent = `Профіль завантажено для ${userProfile.name || 'невідомого користувача'} (локально).`;
+          renderScanHistory();
+          renderStatistics();
+          console.log("User profile loaded from local storage:", userProfile);
+
+          // For local storage, custom products are not persistent beyond session
+          productsDB = [...initialProductsDB]; // Reset productsDB to only initial mock data
+          customProducts = []; // Clear custom products
+          renderMyProducts();
+      } else {
+          profileStatus.textContent = 'Профіль не знайдено. Будь ласка, налаштуйте його.';
+          console.log("No user profile found in local storage.");
+          productsDB = [...initialProductsDB]; // Ensure productsDB is initialized
+          customProducts = [];
+          renderMyProducts();
+      }
+  }
+
+
+  // Save user profile to Firebase or local storage
+  saveProfileBtn.addEventListener('click', async () => {
+      userProfile.name = userNameInput.value.trim();
+      userProfile.restrictions = Array.from(restrictionCheckboxes)
+          .filter(checkbox => checkbox.checked)
+          .map(checkbox => checkbox.value.toLowerCase());
+
+      if (window.db && window.userId) {
+          const profileDocRef = window.firebase.doc(window.db, `artifacts/${appId}/users/${window.userId}/profile/userProfileDoc`);
+          try {
+              await window.firebase.setDoc(profileDocRef, userProfile, { merge: true });
+              profileStatus.textContent = `Профіль збережено для ${userProfile.name || 'невідомого користувача'} (хмара)!`;
+              showMessage('Профіль успішно збережено!', false);
+              console.log("Profile saved to Firebase:", userProfile);
+          } catch (error) {
+              console.error("Error saving profile to Firebase:", error);
+              showMessage('Помилка збереження профілю. Спробуйте ще раз.', true);
+          }
+      } else {
+          localStorage.setItem('userProfile', JSON.stringify(userProfile));
+          profileStatus.textContent = `Профіль збережено для ${userProfile.name || 'невідомого користувача'} (локально)!`;
+          showMessage('Профіль успішно збережено!', false);
+          console.log("Profile saved to local storage:", userProfile);
+      }
+  });
+
+  // Product scanning function
+  scanProductBtn.addEventListener('click', async () => {
+      const query = productInput.value.trim().toLowerCase();
+      if (!query) {
+          showMessage('Будь ласка, введіть назву продукту або штрих-код.', true);
+          return;
+      }
+
+      if (userProfile.restrictions.length === 0) {
+          showMessage('Будь ласка, оберіть хоча б одне дієтичне обмеження у вашому профілі.', true);
+          return;
+      }
+
+      // Show loading indicators
+      scanButtonText.classList.add('hidden');
+      loadingSpinner.style.display = 'block';
+      scanProductBtn.disabled = true;
+
+      // Hide previous results and clear suggestions
+      resultsSection.classList.add('hidden');
+      alternativesSection.classList.add('hidden');
+      alternativeSuggestions.innerHTML = '';
+      nutritionalImpactSection.classList.add('hidden');
+      nutritionalImpactOutput.innerHTML = `<div class="flex items-center justify-center"><div class="loading-spinner mr-2"></div><span class="text-gray-600">Аналізуємо харчову цінність...</span></div>`;
+
+      // Find product in combined database (mock + custom)
+      const foundProduct = productsDB.find(p =>
+          p.name.toLowerCase().includes(query) || p.barcode === query
+      );
+
+      if (foundProduct) {
+          await analyzeProductWithLLM(foundProduct, userProfile.restrictions);
+      } else {
+          // Hide loading indicators and show error
+          scanButtonText.classList.remove('hidden');
+          loadingSpinner.style.display = 'none';
+          scanProductBtn.disabled = false;
+          showMessage(`Продукт "${query}" не знайдено в нашій базі даних.`, true);
+      }
+  });
+
+  // Function to analyze product using LLM (Gemini API)
+  async function analyzeProductWithLLM(product, restrictions) {
+      const prompt = `
+          Проаналізуй наступний продукт на основі його інгредієнтів та дієтичних обмежень користувача.
+          Надай чітку відповідь: "ДОЗВОЛЕНО", "ЗАБОРОНЕНО" або "ПОТРЕБУЄ ОБЕРЕЖНОСТІ", а потім детальне пояснення, чому.
+          Якщо продукт ЗАБОРОНЕНО, чітко вкажи, які саме інгредієнти або компоненти роблять його непридатним для вказаних обмежень.
+          Якщо продукт ПОТРЕБУЄ ОБЕРЕЖНОСТІ, поясни, чому його слід вживати з обережністю, та які інгредієнти викликають занепокоєння.
+          Якщо продукт ДОЗВОЛЕНО, підтверди, що він відповідає всім обмеженням.
+
+          Ім'я користувача: ${userProfile.name || 'Кориристувач'}
+          Дієтичні обмеження: ${restrictions.join(', ')}.
+          Назва продукту: ${product.name}
+          Категорія: ${product.category}.
+          Країна походження: ${product.countryOfOrigin}.
+          Інгредієнти продукту: ${product.ingredients}.
+          Харчова цінність (на 100г): Калорії: ${product.nutrition.calories}, Білки: ${product.nutrition.proteins}, Жири: ${product.nutrition.fats}, Вуглеводи: ${product.nutrition.carbs}, Клітковина: ${product.nutrition.fiber}, Холестерин: ${product.nutrition.cholesterol}, Вітамін A: ${product.nutrition.vitamins.A}, Вітамін C: ${product.nutrition.vitamins.C}, Вітамін D: ${product.nutrition.vitamins.D}, Вітамін B12: ${product.nutrition.vitamins.B12}, Кальцій: ${product.nutrition.minerals.calcium}, Залізо: ${product.nutrition.minerals.iron}, Калій: ${product.nutrition.minerals.potassium}.
+          Глікемічний індекс (ГІ): ${product.gi}, Глікемічне навантаження (ГН на 100г): ${product.gl}.
+          Алергени продукту (відомі): ${product.allergens.length > 0 ? product.allergens.join(', ') : 'немає'}.
+      `;
+
+      let chatHistory = [];
+      chatHistory.push({ role: "user", parts: [{ text: prompt }] });
+
+      const payload = { contents: chatHistory };
+      const apiKey = ""; // API key will be automatically provided by the Canvas environment
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`;
+
+      try {
+          const response = await fetch(apiUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+          });
+
+          if (!response.ok) {
+              const errorData = await response.json();
+              throw new Error(`API Error: ${response.status} - ${errorData.error.message || 'Unknown error'}`);
+          }
+
+          const result = await response.json();
+
+          if (result.candidates && result.candidates.length > 0 &&
+              result.candidates[0].content && result.candidates[0].content.parts &&
+              result.candidates[0].content.parts.length > 0) {
+              const llmResponseText = result.candidates[0].content.parts[0].text;
+              displayProductResults(product, llmResponseText, restrictions);
+              await getNutritionalImpactSummary(product, restrictions);
+          } else {
+              throw new Error('Unexpected response structure from LLM.');
+          }
+      } catch (error) {
+          console.error("Error calling Gemini API for product analysis:", error);
+          showMessage(`Не вдалося проаналізувати продукт за допомогою ШІ: ${error.message}. Спробуйте ще раз.`, true);
+          displayProductResults(product, "Не вдалося отримати аналіз від ШІ. Перевірте з'єднання або спробуйте пізніше.", restrictions, true);
+      } finally {
+          // Hide loading indicators
+          scanButtonText.classList.remove('hidden');
+          loadingSpinner.style.display = 'none';
+          scanProductBtn.disabled = false;
+      }
+  }
+
+  // Function to get Nutritional Impact Summary from LLM
+  async function getNutritionalImpactSummary(product, restrictions) {
+      nutritionalImpactSection.classList.remove('hidden');
+      const prompt = `
+          Надай короткий, але змістовний аналіз харчової цінності наступного продукту, враховуючи дієтичні обмеження користувача.
+          Зосередься на тому, як його нутрієнти (калорії, білки, жири, вуглеводи, клітковина, холестерин, вітаміни, мінерали) та ГІ/ГН співвідносяться з типовими рекомендаціями для цих обмежень.
+          Назва продукту: ${product.name}
+          Харчова цінність (на 100г): Калорії: ${product.nutrition.calories}, Білки: ${product.nutrition.proteins}, Жири: ${product.nutrition.fats}, Вуглеводи: ${product.nutrition.carbs}, Клітковина: ${product.nutrition.fiber}, Холестерин: ${product.nutrition.cholesterol}, Вітамін A: ${product.nutrition.vitamins.A}, Вітамін C: ${product.nutrition.vitamins.C}, Вітамін D: ${product.nutrition.vitamins.D}, Вітамін B12: ${product.nutrition.vitamins.B12}, Кальцій: ${product.nutrition.minerals.calcium}, Залізо: ${product.nutrition.minerals.iron}, Калій: ${product.nutrition.minerals.potassium}.
+          Глікемічний індекс (ГІ): ${product.gi}, Глікемічне навантаження (ГН на 100г): ${product.gl}.
+          Дієтичні обмеження користувача: ${restrictions.join(', ')}.
+      `;
+
+      let chatHistory = [];
+      chatHistory.push({ role: "user", parts: [{ text: prompt }] });
+
+      const payload = { contents: chatHistory };
+      const apiKey = "";
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`;
+
+      try {
+          const response = await fetch(apiUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+          });
+
+          if (!response.ok) {
+              const errorData = await response.json();
+              throw new Error(`API Error: ${response.status} - ${errorData.error.message || 'Unknown error'}`);
+          }
+
+          const result = await response.json();
+          if (result.candidates && result.candidates.length > 0 &&
+              result.candidates[0].content && result.candidates[0].content.parts &&
+              result.candidates[0].content.parts.length > 0) {
+              nutritionalImpactOutput.innerHTML = result.candidates[0].content.parts[0].text.replace(/\n/g, '<br>');
+          } else {
+              nutritionalImpactOutput.textContent = 'Не вдалося отримати аналіз харчової цінності від ШІ.';
+          }
+      } catch (error) {
+          console.error("Error analyzing nutritional value:", error);
+          nutritionalImpactOutput.textContent = `Помилка: ${error.message}. Не вдалося отримати аналіз харчової цінності.`;
+      }
+  }
+
+
+  // Function to display scan results and update history/stats
+  async function displayProductResults(product, llmResponse, userRestrictions, isError = false) {
+      resultsSection.classList.remove('hidden');
+      productNameElem.textContent = product.name;
+      productImageElem.src = `https://placehold.co/150x150/e0e7ff/6366f1?text=${encodeURIComponent(product.name.split(' ')[0])}`;
+      productImageElem.onerror = () => {
+          productImageElem.src = 'https://placehold.co/150x150/e0e7ff/6366f1?text=Продукт';
+      };
+
+      let statusText = "Невідомий статус";
+      let productStatusType = 'unknown'; // 'allowed', 'forbidden', 'caution'
+
+      // Determine product status based on LLM response
+      if (llmResponse.includes("ДОЗВОЛЕНО")) {
+          statusText = "ДОЗВОЛЕНО";
+          productStatusType = 'allowed';
+          productStatusElem.classList.remove('status-forbidden', 'status-caution');
+          productStatusElem.classList.add('status-allowed');
+          alternativesSection.classList.add('hidden');
+          currentForbiddenProduct = null;
+      } else if (llmResponse.includes("ЗАБОРОНЕНО")) {
+          statusText = "ЗАБОРОНЕНО";
+          productStatusType = 'forbidden';
+          productStatusElem.classList.remove('status-allowed', 'status-caution');
+          productStatusElem.classList.add('status-forbidden');
+          alternativesSection.classList.remove('hidden');
+          currentForbiddenProduct = product;
+      } else if (llmResponse.includes("ПОТРЕБУЄ ОБЕРЕЖНОСТІ")) {
+          statusText = "ПОТРЕБУЄ ОБЕРЕЖНОСТІ";
+          productStatusType = 'caution';
+          productStatusElem.classList.remove('status-allowed', 'status-forbidden');
+          productStatusElem.classList.add('status-caution');
+          alternativesSection.classList.add('hidden');
+          currentForbiddenProduct = null;
+      } else {
+          // Fallback if LLM doesn't give a clear status, try to determine from ingredients/allergens/GI
+          let isForbiddenByIngredients = false;
+          let isCautionByIngredients = false;
+          const detectedForbidden = [];
+          const detectedCaution = [];
+
+          userRestrictions.forEach(restriction => {
+              const restrictionParts = restriction.split(',').map(p => p.trim());
+              restrictionParts.forEach(part => {
+                  const productIngredientsLower = product.ingredients.toLowerCase();
+
+                  // Check for direct forbidden ingredients/allergens
+                  const isDirectlyForbidden = ['м\'ясо', 'молочні продукти', 'яйця', 'мед'].includes(part) || (product.allergens && product.allergens.includes(part));
+
+                  // Check for high GI for diabetes restriction
+                  const isHighGI = (restriction === 'високий ГІ' && product.gi !== null && product.gi > 55);
+
+                  if (isDirectlyForbidden || isHighGI) {
+                      isForbiddenByIngredients = true;
+                      if (!detectedForbidden.includes(part)) detectedForbidden.push(part);
+                      if (isHighGI && !detectedForbidden.includes('високий ГІ')) detectedForbidden.push('високий ГІ');
+                  } else if (productIngredientsLower.includes(part) && !isForbiddenByIngredients && !detectedCaution.includes(part)) {
+                      // Other general restrictions might be caution
+                      isCautionByIngredients = true;
+                      detectedCaution.push(part);
+                  }
+              });
+          });
+
+          if (isForbiddenByIngredients) {
+              statusText = "ЗАБОРОНЕНО";
+              productStatusType = 'forbidden';
+              productStatusElem.classList.remove('status-allowed', 'status-caution');
+              productStatusElem.classList.add('status-forbidden');
+              llmResponse = `Цей продукт ЗАБОРОНЕНО. Він містить: ${detectedForbidden.join(', ')}. ${llmResponse}`;
+              alternativesSection.classList.remove('hidden');
+              currentForbiddenProduct = product;
+          } else if (isCautionByIngredients) {
+              statusText = "ПОТРЕБУЄ ОБЕРЕЖНОСТІ";
+              productStatusType = 'caution';
+              productStatusElem.classList.remove('status-allowed', 'status-forbidden');
+              productStatusElem.classList.add('status-caution');
+              llmResponse = `Цей продукт ПОТРЕБУЄ ОБЕРЕЖНОСТІ. Він містить: ${detectedCaution.join(', ')}. ${llmResponse}`;
+              alternativesSection.classList.add('hidden');
+              currentForbiddenProduct = null;
+          } else {
+              statusText = "ДОЗВОЛЕНО";
+              productStatusType = 'allowed';
+              productStatusElem.classList.remove('status-forbidden', 'status-caution');
+              productStatusElem.classList.add('status-allowed');
+              alternativesSection.classList.add('hidden');
+              currentForbiddenProduct = null;
+          }
+      }
+
+      productStatusElem.textContent = statusText;
+      llmExplanationElem.textContent = llmResponse;
+
+      // Highlight ingredients based on status and restrictions
+      let ingredientsHtml = product.ingredients;
+      userRestrictions.forEach(restriction => {
+          const restrictionParts = restriction.split(',').map(p => p.trim());
+          restrictionParts.forEach(part => {
+              const regex = new RegExp(`(${part})`, 'gi');
+              const productIngredientsLower = product.ingredients.toLowerCase();
+              const isDirectlyForbidden = ['м\'ясо', 'молочні продукти', 'яйця', 'мед'].includes(part) || (product.allergens && product.allergens.includes(part));
+              const isHighGI = (restriction === 'високий ГІ' && product.gi !== null && product.gi > 55);
+
+              // Highlight forbidden ingredients in red
+              if (productStatusType === 'forbidden' && (isDirectlyForbidden || isHighGI)) {
+                  ingredientsHtml = ingredientsHtml.replace(regex, `<span class="highlight-forbidden">$1</span>`);
+              }
+              // Highlight caution ingredients in yellow
+              else if (productStatusType === 'caution' && (productIngredientsLower.includes(part) || (product.allergens && product.allergens.includes(part)))) {
+                  ingredientsHtml = ingredientsHtml.replace(regex, `<span class="highlight-caution">$1</span>`);
+              }
+          });
+      });
+      productIngredientsElem.innerHTML = ingredientsHtml;
+
+      // Display nutritional values
+      nutritionCaloriesElem.textContent = product.nutrition.calories || 'N/A';
+      nutritionProteinsElem.textContent = product.nutrition.proteins || 'N/A';
+      nutritionFatsElem.textContent = product.nutrition.fats || 'N/A';
+      nutritionCarbsElem.textContent = product.nutrition.carbs || 'N/A';
+      nutritionFiberElem.textContent = product.nutrition.fiber || 'N/A';
+      nutritionCholesterolElem.textContent = product.nutrition.cholesterol || 'N/A';
+      nutritionVitAElem.textContent = product.nutrition.vitamins.A || 'N/A';
+      nutritionVitCElem.textContent = product.nutrition.vitamins.C || 'N/A';
+      nutritionVitDElem.textContent = product.nutrition.vitamins.D || 'N/A';
+      nutritionVitB12Elem.textContent = product.nutrition.vitamins.B12 || 'N/A';
+      nutritionCalciumElem.textContent = product.nutrition.minerals.calcium || 'N/A';
+      nutritionIronElem.textContent = product.nutrition.minerals.iron || 'N/A';
+      nutritionPotassiumElem.textContent = product.nutrition.minerals.potassium || 'N/A';
+      nutritionGIElem.textContent = product.gi !== null ? product.gi : 'N/A';
+      nutritionGLElem.textContent = product.gl !== null ? product.gl : 'N/A';
+
+
+      // Add to scan history in Firebase or local storage
+      const historyEntry = {
+          productName: product.name,
+          status: statusText,
+          statusType: productStatusType,
+          explanation: llmResponse,
+          calories: product.nutrition.calories || 0 // Default to 0 if not available
+      };
+
+      if (window.db && window.userId) {
+          const historyCollectionRef = window.firebase.collection(window.db, `artifacts/${appId}/users/${window.userId}/scanHistory`);
+          const profileDocRef = window.firebase.doc(window.db, `artifacts/${appId}/users/${window.userId}/profile/userProfileDoc`);
+          try {
+              // Add timestamp before saving to Firestore
+              historyEntry.timestamp = window.firebase.serverTimestamp();
+              await window.firebase.addDoc(historyCollectionRef, historyEntry);
+
+              // Update daily stats in user profile document
+              if (productStatusType === 'allowed') {
+                  userProfile.dailyCalories += historyEntry.calories;
+                  userProfile.dailyScans.allowed++;
+              } else if (productStatusType === 'forbidden') {
+                  userProfile.dailyScans.forbidden++;
+              } else if (productStatusType === 'caution') {
+                  userProfile.dailyScans.caution++;
+              }
+              // Update lastCalorieDate to today to prevent resetting on subsequent scans today
+              userProfile.lastCalorieDate = new Date().toDateString();
+
+              await window.firebase.setDoc(profileDocRef, userProfile, { merge: true });
+              console.log("Scan history added and profile stats updated in Firebase.");
+              // The onSnapshot listener will re-render history and stats
+          } catch (error) {
+              console.error("Error adding to scan history or updating profile in Firebase:", error);
+              showMessage("Помилка додавання до історії сканувань або оновлення профілю.", true);
+          }
+      } else {
+          // Fallback for local storage
+          historyEntry.timestamp = new Date().toLocaleString('uk-UA'); // Use local timestamp for local storage
+          userProfile.scanHistory.unshift(historyEntry);
+          if (userProfile.scanHistory.length > 10) { // Keep history limited for local storage
+              userProfile.scanHistory = userProfile.scanHistory.slice(0, 10);
+          }
+          if (productStatusType === 'allowed') {
+              userProfile.dailyCalories += historyEntry.calories;
+              userProfile.dailyScans.allowed++;
+          } else if (productStatusType === 'forbidden') {
+              userProfile.dailyScans.forbidden++;
+          } else if (productStatusType === 'caution') {
+              userProfile.dailyScans.caution++;
+          }
+          userProfile.lastCalorieDate = new Date().toDateString();
+          localStorage.setItem('userProfile', JSON.stringify(userProfile));
+          renderScanHistory();
+          renderStatistics();
+          console.log("Scan history added and profile stats updated in local storage.");
+      }
+  }
+
+  // Function to render scan history in the UI
+  function renderScanHistory() {
+      scanHistoryOutput.innerHTML = ''; // Clear current history display
+      if (userProfile.scanHistory.length === 0) {
+          scanHistoryOutput.innerHTML = '<p class="text-center text-gray-500">Історія сканувань буде відображатися тут.</p>';
+          return;
+      }
+
+      userProfile.scanHistory.forEach(entry => {
+          const historyItem = document.createElement('div');
+          historyItem.classList.add('history-item');
+
+          let statusClass = '';
+          if (entry.statusType === 'allowed') {
+              statusClass = 'history-item-status-allowed';
+          } else if (entry.statusType === 'forbidden') {
+              statusClass = 'history-item-status-forbidden';
+          } else if (entry.statusType === 'caution') {
+              statusClass = 'history-item-status-caution';
+          }
+
+          // Convert Firestore timestamp to readable format if it's an object
+          const displayTimestamp = entry.timestamp && typeof entry.timestamp.toDate === 'function'
+              ? entry.timestamp.toDate().toLocaleString('uk-UA')
+              : entry.timestamp;
+
+          historyItem.innerHTML = `
+              <p class="font-semibold text-lg ${statusClass}">${entry.productName} - ${entry.status}</p>
+              <p class="text-sm text-gray-500">${displayTimestamp}</p>
+              <p class="text-sm text-gray-700 mt-1">${entry.explanation.substring(0, 100)}...</p>
+          `;
+          scanHistoryOutput.appendChild(historyItem);
+      });
+  }
+
+  // Function to render statistics in the UI
+  function renderStatistics() {
+      const totalScans = userProfile.scanHistory.length;
+      totalScansElem.textContent = totalScans;
+      allowedScansElem.textContent = userProfile.dailyScans.allowed;
+      forbiddenScansElem.textContent = userProfile.dailyScans.forbidden;
+      cautionScansElem.textContent = userProfile.dailyScans.caution;
+      caloriesTodayElem.textContent = userProfile.dailyCalories.toFixed(0);
+  }
+
+
+  // Event handler for finding alternatives
+  findAlternativesBtn.addEventListener('click', async () => {
+      if (!currentForbiddenProduct) {
+          showMessage('Немає забороненого продукту для пошуку альтернатив.', true);
+          return;
+      }
+      if (userProfile.restrictions.length === 0) {
+          showMessage('Будь ласка, оберіть дієтичні обмеження у вашому профілі.', true);
+          return;
+      }
+
+      alternativesButtonText.classList.add('hidden');
+      alternativesSpinner.style.display = 'block';
+      findAlternativesBtn.disabled = true;
+      alternativeSuggestions.innerHTML = '';
+
+      await findAlternativesWithLLM(currentForbiddenProduct, userProfile.restrictions);
+
+      alternativesButtonText.classList.remove('hidden');
+      alternativesSpinner.style.display = 'none';
+      findAlternativesBtn.disabled = false;
+  });
+
+  // Function to find alternatives using LLM
+  async function findAlternativesWithLLM(forbiddenProduct, restrictions) {
+      const prompt = `
+          Продукт "${forbiddenProduct.name}" із інгредієнтами "${forbiddenProduct.ingredients}" ЗАБОРОНЕНО для користувача з обмеженнями: ${restrictions.join(', ')}.
+          Запропонуй 3-5 альтернативних продуктів, які НЕ містять заборонених інгредієнтів і підходять для цих дієтичних обмежень.
+          Надай список альтернатив у форматі:
+          - Альтернатива 1: [Назва продукту], [Коротке пояснення, чому підходить]
+          - Альтернатива 2: [Назва продукту], [Коротке пояснення, чому підходить]
+          ...
+      `;
+
+      let chatHistory = [];
+      chatHistory.push({ role: "user", parts: [{ text: prompt }] });
+
+      const payload = { contents: chatHistory };
+      const apiKey = "";
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`;
+
+      try {
+          const response = await fetch(apiUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+          });
+
+          if (!response.ok) {
+              const errorData = await response.json();
+              throw new Error(`API Error: ${response.status} - ${errorData.error.message || 'Unknown error'}`);
+          }
+
+          const result = await response.json();
+          if (result.candidates && result.candidates.length > 0 &&
+              result.candidates[0].content && result.candidates[0].content.parts &&
+              result.candidates[0].content.parts.length > 0) {
+              alternativeSuggestions.innerHTML = result.candidates[0].content.parts[0].text.replace(/\n/g, '<br>');
+          } else {
+              alternativeSuggestions.textContent = 'Не вдалося знайти альтернативи. Спробуйте ще раз.';
+          }
+      } catch (error) {
+          console.error("Error searching for alternatives:", error);
+          alternativeSuggestions.textContent = `Помилка: ${error.message}. Не вдалося знайти альтернативи.`;
+      }
+  });
+
+  // Event handler for ingredient checker
+  checkIngredientBtn.addEventListener('click', async () => {
+      const ingredient = ingredientCheckerInput.value.trim().toLowerCase();
+      if (!ingredient) {
+          showMessage('Будь ласка, введіть інгредієнт для перевірки.', true);
+          return;
+      }
+      if (userProfile.restrictions.length === 0) {
+          showMessage('Будь ласка, оберіть дієтичні обмеження у вашому профілі.', true);
+          return;
+      }
+
+      checkIngredientButtonText.classList.add('hidden');
+      checkIngredientSpinner.style.display = 'block';
+      checkIngredientBtn.disabled = true;
+      ingredientCheckerOutput.classList.add('hidden');
+      ingredientCheckerOutput.innerHTML = '';
+
+      await checkIngredientWithLLM(ingredient, userProfile.restrictions);
+
+      checkIngredientButtonText.classList.remove('hidden');
+      checkIngredientSpinner.style.display = 'none';
+      checkIngredientBtn.disabled = false;
+  });
+
+  // Function to check ingredient with LLM
+  async function checkIngredientWithLLM(ingredient, restrictions) {
+      const prompt = `
+          Проаналізуй інгредієнт "${ingredient}" на відповідність наступним дієтичним обмеженням користувача: ${restrictions.join(', ')}.
+          Надай чітку відповідь: "ДОЗВОЛЕНО" або "ЗАБОРОНЕНО", а потім детальне пояснення, чому.
+          Якщо ЗАБОРОНЕНО, вкажи, з яким саме обмеженням він конфліктує.
+      `;
+
+      let chatHistory = [];
+      chatHistory.push({ role: "user", parts: [{ text: prompt }] });
+
+      const payload = { contents: chatHistory };
+      const apiKey = "";
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`;
+
+      try {
+          const response = await fetch(apiUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+          });
+
+          if (!response.ok) {
+              const errorData = await response.json();
+              throw new Error(`API Error: ${response.status} - ${errorData.error.message || 'Unknown error'}`);
+          }
+
+          const result = await response.json();
+          if (result.candidates && result.candidates.length > 0 &&
+              result.candidates[0].content && result.candidates[0].content.parts &&
+              result.candidates[0].content.parts.length > 0) {
+              ingredientCheckerOutput.innerHTML = result.candidates[0].content.parts[0].text.replace(/\n/g, '<br>');
+              ingredientCheckerOutput.classList.remove('hidden');
+          } else {
+              ingredientCheckerOutput.textContent = 'Не вдалося перевірити інгредієнт. Спробуйте ще раз.';
+              ingredientCheckerOutput.classList.remove('hidden');
+          }
+      } catch (error) {
+          console.error("Error checking ingredient:", error);
+          ingredientCheckerOutput.textContent = `Помилка: ${error.message}. Не вдалося перевірити інгредієнт.`;
+          ingredientCheckerOutput.classList.remove('hidden');
+      }
+  });
+
+  // Event handler for adding custom product
+  addCustomProductBtn.addEventListener('click', async () => {
+      const name = newProductNameInput.value.trim();
+      const ingredients = newProductIngredientsInput.value.trim();
+
+      if (!name || !ingredients) {
+          showMessage('Будь ласка, введіть назву та інгредієнти продукту.', true);
+          return;
+      }
+
+      if (!window.db || !window.userId) {
+          showMessage('Firebase не ініціалізовано. Неможливо зберегти продукт у хмарі. Перевірте підключення.', true);
+          return;
+      }
+
+      const customProductsCollectionRef = window.firebase.collection(window.db, `artifacts/${appId}/users/${window.userId}/customProducts`);
+
+      const newProduct = {
+          name: name,
+          ingredients: ingredients,
+          barcode: 'CUSTOM_' + Date.now(), // Unique barcode for custom products
+          nutrition: { // Default empty nutrition for custom products
+              calories: 0, proteins: 0, fats: 0, carbs: 0,
+              fiber: 0, cholesterol: 0, vitamins: { A: 0, C: 0, D: 0, B12: 0 },
+              minerals: { calcium: 0, iron: 0, potassium: 0 }
+          },
+          allergens: [], // User would manually add these if needed
+          portionSizes: [],
+          category: 'Користувацький',
+          countryOfOrigin: 'Невідомо',
+          gi: null, gl: null,
+          isCustom: true // Mark as custom product
+      };
+
+      try {
+          await window.firebase.addDoc(customProductsCollectionRef, newProduct);
+          newProductNameInput.value = '';
+          newProductIngredientsInput.value = '';
+          customProductStatus.textContent = `Продукт "${name}" успішно додано до хмари!`;
+          showMessage('Продукт успішно додано!', false);
+      } catch (error) {
+          console.error("Error adding custom product to Firebase:", error);
+          showMessage('Помилка додавання власного продукту. Спробуйте ще раз.', true);
+      }
+  });
+
+  // Function to render custom products in "My Products" section
+  function renderMyProducts() {
+      myProductsOutput.innerHTML = ''; // Clear current display
+      if (customProducts.length === 0) {
+          myProductsOutput.innerHTML = '<p class="text-center text-gray-500">Ваші власні продукти будуть відображатися тут.</p>';
+          return;
+      }
+
+      customProducts.forEach(product => {
+          const productItem = document.createElement('div');
+          productItem.classList.add('custom-product-item');
+          productItem.innerHTML = `
+              <span class="custom-product-item-name">${product.name}</span>
+              <button class="custom-product-item-delete-btn" data-id="${product.id}">Видалити</button>
+          `;
+          myProductsOutput.appendChild(productItem);
+      });
+
+      // Add event listeners for delete buttons
+      myProductsOutput.querySelectorAll('.custom-product-item-delete-btn').forEach(button => {
+          button.addEventListener('click', (e) => {
+              const productId = e.target.dataset.id;
+              handleDeleteProductClick(productId);
+          });
+      });
+  }
+
+  // Function to delete a custom product from Firebase (actual action)
+  async function deleteCustomProductAction(productId) {
+      if (!window.db || !window.userId) {
+          showMessage('Firebase не ініціалізовано. Неможливо видалити продукт.', true);
+          return;
+      }
+      const productDocRef = window.firebase.doc(window.db, `artifacts/${appId}/users/${window.userId}/customProducts/${productId}`);
+      try {
+          await window.firebase.deleteDoc(productDocRef);
+          showMessage('Продукт успішно видалено!', false);
+          console.log("Custom product deleted:", productId);
+          // onSnapshot will automatically update customProducts array and re-render
+      } catch (error) {
+          console.error("Error deleting custom product:", error);
+          showMessage('Помилка видалення продукту. Спробуйте ще раз.', true);
+      }
+  }
+
+  // Function to handle delete button click (shows confirmation modal)
+  function handleDeleteProductClick(productId) {
+      const productName = customProducts.find(p => p.id === productId)?.name || 'цей продукт';
+      showConfirmModal(`Ви впевнені, що хочете видалити ${productName}?`, async (confirmed) => {
+          if (confirmed) {
+              await deleteCustomProductAction(productId);
+          }
+      });
+  }
+
+
+  // Event handler for generating recipes
+  generateRecipeBtn.addEventListener('click', async () => {
+      const ingredients = recipeIngredientsInput.value.trim();
+      if (!ingredients) {
+          showMessage('Будь ласка, введіть інгредієнти для рецепту.', true);
+          return;
+      }
+      if (userProfile.restrictions.length === 0) {
+          showMessage('Будь ласка, оберіть дієтичні обмеження у вашому профілі.', true);
+          return;
+      }
+
+      generateRecipeButtonText.classList.add('hidden');
+      generateRecipeSpinner.style.display = 'block';
+      generateRecipeBtn.disabled = true;
+      generatedRecipeOutput.classList.add('hidden');
+      generatedRecipeOutput.innerHTML = '';
+
+      await generateRecipeWithLLM(ingredients, userProfile.restrictions);
+
+      generateRecipeButtonText.classList.remove('hidden');
+      generateRecipeSpinner.style.display = 'none';
+      generateRecipeBtn.disabled = false;
+  });
+
+  // Function to generate recipe using LLM
+  async function generateRecipeWithLLM(ingredients, restrictions) {
+      const prompt = `
+          Згенеруй простий рецепт страви, використовуючи наступні інгредієнти: ${ingredients}.
+          Рецепт повинен відповідати наступним дієтичним обмеженням: ${restrictions.join(', ')}.
+          Якщо якийсь інгредієнт може бути проблематичним для вказаних обмежень, запропонуй його заміну.
+          Надай:
+          1. Назву страви.
+          2. Список інгредієнтів (з кількістю, якщо можливо).
+          3. Покрокову інструкцію приготування.
+          4. Коротке пояснення, чому цей рецепт підходить для вказаних дієтичних обмежень, та можливі заміни, якщо такі є.
+      `;
+
+      let chatHistory = [];
+      chatHistory.push({ role: "user", parts: [{ text: prompt }] });
+
+      const payload = { contents: chatHistory };
+      const apiKey = "";
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`;
+
+      try {
+          const response = await fetch(apiUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+          });
+
+          if (!response.ok) {
+              const errorData = await response.json();
+              throw new Error(`API Error: ${response.status} - ${errorData.error.message || 'Unknown error'}`);
+          }
+
+          const result = await response.json();
+          if (result.candidates && result.candidates.length > 0 &&
+              result.candidates[0].content && result.candidates[0].content.parts &&
+              result.candidates[0].content.parts.length > 0) {
+              generatedRecipeOutput.innerHTML = result.candidates[0].content.parts[0].text.replace(/\n/g, '<br>');
+              generatedRecipeOutput.classList.remove('hidden');
+          } else {
+              generatedRecipeOutput.textContent = 'Не вдалося згенерувати рецепт. Спробуйте ще раз.';
+              generatedRecipeOutput.classList.remove('hidden');
+          }
+      } catch (error) {
+          console.error("Error generating recipe:", error);
+          generatedRecipeOutput.textContent = `Помилка: ${error.message}. Не вдалося згенерувати рецепт.`;
+          generatedRecipeOutput.classList.remove('hidden');
+      }
+  });
+
+  // Event handler for generating meal plan
+  generateMealPlanBtn.addEventListener('click', async () => {
+      const mealType = mealPlanTypeSelect.value;
+      const cuisine = mealPlanCuisineInput.value.trim();
+      const availableIngredients = mealPlanAvailableIngredientsInput.value.trim();
+
+      if (userProfile.restrictions.length === 0) {
+          showMessage('Будь ласка, оберіть дієтичні обмеження у вашому профілі.', true);
+          return;
+      }
+
+      generateMealPlanButtonText.classList.add('hidden');
+      generateMealPlanSpinner.style.display = 'block';
+      generateMealPlanBtn.disabled = true;
+      generatedMealPlanOutput.classList.add('hidden');
+      generatedMealPlanOutput.innerHTML = '';
+
+      await generateMealPlanWithLLM(mealType, cuisine, availableIngredients, userProfile.restrictions);
+
+      generateMealPlanButtonText.classList.remove('hidden');
+      generateMealPlanSpinner.style.display = 'none';
+      generateMealPlanBtn.disabled = false;
+  });
+
+  // Function to generate meal plan using LLM
+  async function generateMealPlanWithLLM(mealType, cuisine, availableIngredients, restrictions) {
+      let prompt = `
+          Згенеруй план харчування для "${mealType}" з урахуванням наступних дієтичних обмежень: ${restrictions.join(', ')}.
+      `;
+
+      if (cuisine) {
+          prompt += ` Бажана кухня: ${cuisine}.`;
+      }
+      if (availableIngredients) {
+          prompt += ` Доступні інгредієнти: ${availableIngredients}.`;
+      }
+
+      prompt += `
+          Надай:
+          1. Загальну назву плану харчування.
+          2. Для кожного прийому їжі (якщо "весь день" або відповідний тип):
+              а. Назву страви.
+              б. Короткий список інгредієнтів.
+              в. Коротку інструкцію приготування.
+          4. Коротке пояснення, чому цей план харчування підходить для вказаних дієтичних обмежень.
+      `;
+
+      let chatHistory = [];
+      chatHistory.push({ role: "user", parts: [{ text: prompt }] });
+
+      const payload = { contents: chatHistory };
+      const apiKey = "";
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`;
+
+      try {
+          const response = await fetch(apiUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+          });
+
+          if (!response.ok) {
+              const errorData = await response.json();
+              throw new Error(`API Error: ${response.status} - ${errorData.error.message || 'Unknown error'}`);
+          }
+
+          const result = await response.json();
+          if (result.candidates && result.candidates.length > 0 &&
+              result.candidates[0].content && result.candidates[0].content.parts &&
+              result.candidates[0].content.parts.length > 0) {
+              generatedMealPlanOutput.innerHTML = result.candidates[0].content.parts[0].text.replace(/\n/g, '<br>');
+              generatedMealPlanOutput.classList.remove('hidden');
+          } else {
+              generatedMealPlanOutput.textContent = 'Не вдалося згенерувати план харчування. Спробуйте ще раз.';
+              generatedMealPlanOutput.classList.remove('hidden');
+          }
+      } catch (error) {
+          console.error("Error generating meal plan:", error);
+          generatedMealPlanOutput.textContent = `Помилка: ${error.message}. Не вдалося згенерувати план харчування.`;
+          generatedMealPlanOutput.classList.remove('hidden');
+      }
+  });
+
+  // Event handler for getting top healthy foods
+  getHealthyFoodsBtn.addEventListener('click', async () => {
+      if (userProfile.restrictions.length === 0) {
+          showMessage('Будь ласка, оберіть дієтичні обмеження у вашому профілі, щоб отримати персоналізовані рекомендації.', true);
+          return;
+      }
+
+      getHealthyFoodsButtonText.classList.add('hidden');
+      getHealthyFoodsSpinner.style.display = 'block';
+      getHealthyFoodsBtn.disabled = true;
+      healthyFoodsOutput.classList.add('hidden');
+      healthyFoodsOutput.innerHTML = '';
+
+      await getTopHealthyFoodsWithLLM(userProfile.restrictions);
+
+      getHealthyFoodsButtonText.classList.remove('hidden');
+      getHealthyFoodsSpinner.style.display = 'none';
+      getHealthyFoodsBtn.disabled = false;
+  });
+
+  // Function to get top healthy foods using LLM
+  async function getTopHealthyFoodsWithLLM(restrictions) {
+      const prompt = `
+          Надай список з 5-7 здорових продуктів, які ідеально підходять для дієтичних обмежень: ${restrictions.join(', ')}.
+          Для кожного продукту вкажи коротке пояснення, чому він є здоровим і чому він підходить для вказаних обмежень.
+          Використовуй формат списку:
+          - Продукт 1: [Пояснення]
+          - Продукт 2: [Пояснення]
+          ...
+      `;
+
+      let chatHistory = [];
+      chatHistory.push({ role: "user", parts: [{ text: prompt }] });
+
+      const payload = { contents: chatHistory };
+      const apiKey = "";
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`;
+
+      try {
+          const response = await fetch(apiUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+          });
+
+          if (!response.ok) {
+              const errorData = await response.json();
+              throw new Error(`API Error: ${response.status} - ${errorData.error.message || 'Unknown error'}`);
+          }
+
+          const result = await response.json();
+          if (result.candidates && result.candidates.length > 0 &&
+              result.candidates[0].content && result.candidates[0].content.parts &&
+              result.candidates[0].content.parts.length > 0) {
+              healthyFoodsOutput.innerHTML = result.candidates[0].content.parts[0].text.replace(/\n/g, '<br>');
+              healthyFoodsOutput.classList.remove('hidden');
+          } else {
+              healthyFoodsOutput.textContent = 'Не вдалося отримати рекомендації здорових продуктів. Спробуйте ще раз.';
+              healthyFoodsOutput.classList.remove('hidden');
+          }
+      } catch (error) {
+          console.error("Error getting healthy foods:", error);
+          healthyFoodsOutput.textContent = `Помилка: ${error.message}. Не вдалося отримати рекомендації.`;
+          healthyFoodsOutput.classList.remove('hidden');
+      }
+  });
+
+  // Event handler for asking AI a diet question
+  askDietQuestionBtn.addEventListener('click', async () => {
+      const question = dietQuestionInput.value.trim();
+      if (!question) {
+          showMessage('Будь ласка, введіть ваше запитання.', true);
+          return;
+      }
+      if (userProfile.restrictions.length === 0) {
+          showMessage('Будь ласка, оберіть дієтичні обмеження у вашому профілі, щоб ШІ міг надати більш точні відповіді.', true);
+          return;
+      }
+
+      askDietQuestionButtonText.classList.add('hidden');
+      askDietQuestionSpinner.style.display = 'block';
+      askDietQuestionBtn.disabled = true;
+      dietQuestionOutput.classList.add('hidden');
+      dietQuestionOutput.innerHTML = '';
+
+      await askDietQuestionWithLLM(question, userProfile.restrictions);
+
+      askDietQuestionButtonText.classList.remove('hidden');
+      askDietQuestionSpinner.style.display = 'none';
+      askDietQuestionBtn.disabled = false;
+  });
+
+  // Function to ask AI a diet question using LLM
+  async function askDietQuestionWithLLM(question, restrictions) {
+      const prompt = `
+          Користувач з дієтичними обмеженнями (${restrictions.join(', ')}) запитує: "${question}".
+          Надай вичерпну та корисну відповідь, враховуючи ці обмеження.
+      `;
+
+      let chatHistory = [];
+      chatHistory.push({ role: "user", parts: [{ text: prompt }] });
+
+      const payload = { contents: chatHistory };
+      const apiKey = "";
+      const apiUrl = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${apiKey}`;
+
+      try {
+          const response = await fetch(apiUrl, {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(payload)
+          });
+
+          if (!response.ok) {
+              const errorData = await response.json();
+              throw new Error(`API Error: ${response.status} - ${errorData.error.message || 'Unknown error'}`);
+          }
+
+          const result = await response.json();
+          if (result.candidates && result.candidates.length > 0 &&
+              result.candidates[0].content && result.candidates[0].content.parts &&
+              result.candidates[0].content.parts.length > 0) {
+              dietQuestionOutput.innerHTML = result.candidates[0].content.parts[0].text.replace(/\n/g, '<br>');
+              dietQuestionOutput.classList.remove('hidden');
+          } else {
+              dietQuestionOutput.textContent = 'Не вдалося отримати відповідь від ШІ. Спробуйте ще раз.';
+              dietQuestionOutput.classList.remove('hidden');
+          }
+      } catch (error) {
+          console.error("Error asking AI diet question:", error);
+          dietQuestionOutput.textContent = `Помилка: ${error.message}. Не вдалося отримати відповідь.`;
+          dietQuestionOutput.classList.remove('hidden');
+      }
+  }
+
+
+  // Load profile and history when DOM is fully loaded
+  document.addEventListener('DOMContentLoaded', () => {
+      loadProfileAndAllProducts();
+      showSection('profileSection'); // Show profile section by default
+  });
+</script>
+</body>
+</html>
